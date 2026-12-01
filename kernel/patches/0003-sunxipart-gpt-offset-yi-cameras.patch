@@ -1,0 +1,46 @@
+sunxipart: GPT offset (sun8iw19, 8/16/32 MB SPI NOR)
+
+diff --git a/drivers/mtd/sunxipart.c b/drivers/mtd/sunxipart.c
+index b70f974b9..e4c794517 100644
+--- a/drivers/mtd/sunxipart.c
++++ b/drivers/mtd/sunxipart.c
+@@ -18,7 +18,15 @@
+ #include <linux/mtd/partitions.h>
+ #include "efi.h"
+ 
+-#if IS_ENABLED(CONFIG_ARCH_SUN8IW16) || IS_ENABLED(CONFIG_ARCH_SUN8IW18) || IS_ENABLED(CONFIG_ARCH_SUN8IW19)
++#if IS_ENABLED(CONFIG_ARCH_SUN8IW19)
++/*
++ * The uboot partition is 384 KB on the 8 MB flashes
++ * (GPT at 0x5c000) and 512 KB on the 16/32 MB ones (GPT at 0x7c000).
++ * Both locations are tried, in this order.
++ */
++static const int mbr_offsets[] = { (384 - 16) * 1024, (512 - 16) * 1024 };
++#define MBR_OFFSET		((384 - 16) * 1024)
++#elif IS_ENABLED(CONFIG_ARCH_SUN8IW16) || IS_ENABLED(CONFIG_ARCH_SUN8IW18)
+ #define MBR_OFFSET		((1024 - 16) * 1024)
+ #else
+ #define MBR_OFFSET		((512 - 16) * 1024)
+@@ -115,6 +123,22 @@ static int sunxipart_parse(struct mtd_info *master,
+ 		kfree(sunxi_mbr);
+ 		return -EIO;
+ 	}
++#if IS_ENABLED(CONFIG_ARCH_SUN8IW19)
++	for (i = 1; cmdline_mbr_offset <= 0 && i < ARRAY_SIZE(mbr_offsets) &&
++	     memcmp(sunxi_mbr->magic, MBR_MAGIC, strlen(MBR_MAGIC)) != 0 &&
++	     ((struct _gpt_header *)((char *)sunxi_mbr + 512))->signature !=
++		     GPT_HEADER_SIGNATURE; i++) {
++		mbr_offset = mbr_offsets[i];
++		ret = mtd_read(master, mbr_offset, MBR_SIZE,
++			       &bytes_read, (uint8_t *)sunxi_mbr);
++		if ((ret < 0)) {
++			pr_err("failed to read sunxi_mbr!\n");
++			kfree(sunxi_mbr);
++			return -EIO;
++		}
++	}
++	pr_info("partition table at 0x%x\n", mbr_offset);
++#endif
+ 
+ 	if (memcmp(sunxi_mbr->magic, MBR_MAGIC, strlen(MBR_MAGIC)) == 0) {
+ 		if ((sunxi_mbr->PartCount == 0)

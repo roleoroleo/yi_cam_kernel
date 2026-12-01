@@ -1,0 +1,94 @@
+rtc-sunxi: settime sequence
+
+diff --git a/drivers/rtc/rtc-sunxi.c b/drivers/rtc/rtc-sunxi.c
+index 4b002696b..dac5dd9b7 100644
+--- a/drivers/rtc/rtc-sunxi.c
++++ b/drivers/rtc/rtc-sunxi.c
+@@ -554,76 +554,38 @@ static int sunxi_rtc_settime(struct device *dev, struct rtc_time *rtc_tm)
+ 	       SUNXI_TIME_SET_HOUR_VALUE(rtc_tm->tm_hour);
+ 
+ 	/*
+-	 * before we write the RTC HH-MM-SS register,we
+-	 * should check the SUNXI_LOSC_CTRL_RTC_HMS_ACC bit
++	 * No wait for HMS_ACC before the first write and 100-200 us pauses.
++	 * The lindenis code also waits for HMS_ACC/YMD_ACC before writing
++	 * and sleeps 2 ms after each step.
++	 * Fix "Failed to set rtc time."
++	 *
++	 * After writing the RTC HH-MM-SS register, the SUNXI_LOSC_CTRL_RTC_HMS_ACC
++	 * bit is set and it will not be cleared until the real writing operation
++	 * is finished.
+ 	 */
+-	if (sunxi_rtc_wait(chip, SUNXI_LOSC_CTRL, SUNXI_LOSC_CTRL_RTC_HMS_ACC,
+-			   50)) {
+-		dev_err(dev, "Failed to set rtc time.\n");
+-		return -1;
+-	}
+-
+-	/*
+-	 * we must wait at least 2ms to make sure the bit clear really.
+-	 */
+-	msleep(2);
+-
+ 	writel(0, chip->base + SUNXI_RTC_HMS);
+-	/*
+-	 * After writing the RTC HH-MM-SS register, the
+-	 * SUNXI_LOSC_CTRL_RTC_HMS_ACC bit is set and it will not
+-	 * be cleared until the real writing operation is finished
+-	 */
+-
+ 	if (sunxi_rtc_wait(chip, SUNXI_LOSC_CTRL, SUNXI_LOSC_CTRL_RTC_HMS_ACC,
+ 			   50)) {
+ 		dev_err(dev, "Failed to set rtc time.\n");
+ 		return -1;
+ 	}
++	usleep_range(100, 200);
+ 
+-	msleep(2);
+ 	writel(time, chip->base + SUNXI_RTC_HMS);
+-
+-	/*
+-	 * After writing the RTC HH-MM-SS register, the
+-	 * SUNXI_LOSC_CTRL_RTC_HMS_ACC bit is set and it will not
+-	 * be cleared until the real writing operation is finished
+-	 */
+-
+ 	if (sunxi_rtc_wait(chip, SUNXI_LOSC_CTRL, SUNXI_LOSC_CTRL_RTC_HMS_ACC,
+ 			   50)) {
+ 		dev_err(dev, "Failed to set rtc time.\n");
+ 		return -1;
+ 	}
+-	msleep(2);
+-
+-	/*
+-	 * After writing the RTC YY-MM-DD register, the
+-	 * SUNXI_LOSC_CTRL_RTC_YMD_ACC bit is set and it will not
+-	 * be cleared until the real writing operation is finished
+-	 */
+-
+-	if (sunxi_rtc_wait(chip, SUNXI_LOSC_CTRL, SUNXI_LOSC_CTRL_RTC_YMD_ACC,
+-			   50)) {
+-		dev_err(dev, "Failed to set rtc time.\n");
+-		return -1;
+-	}
+-	msleep(2);
+ 
++	/* the same for the YY-MM-DD register and SUNXI_LOSC_CTRL_RTC_YMD_ACC */
+ 	writel(date, chip->base + SUNXI_RTC_YMD);
+-
+-	/*
+-	 * After writing the RTC YY-MM-DD register, the
+-	 * SUNXI_LOSC_CTRL_RTC_YMD_ACC bit is set and it will not
+-	 * be cleared until the real writing operation is finished
+-	 */
+-
+ 	if (sunxi_rtc_wait(chip, SUNXI_LOSC_CTRL, SUNXI_LOSC_CTRL_RTC_YMD_ACC,
+ 			   50)) {
+ 		dev_err(dev, "Failed to set rtc time.\n");
+ 		return -1;
+ 	}
+-	msleep(2);
++	usleep_range(100, 200);
+ 
+ 	return 0;
+ }

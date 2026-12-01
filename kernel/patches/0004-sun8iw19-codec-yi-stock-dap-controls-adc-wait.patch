@@ -1,0 +1,432 @@
+sun8iw19-codec: DAP controls and ADC settle delay of the Yi stock kernels
+
+Rebuilt from the disassembly of the stock kernels (h52ga #18, y211ga #395,
+y291ga #13): the vendor changed sound/soc/sunxi/sun8iw19-codec.c as follows.
+- capture DAPM event: after EN_AD, print "-----> wait adc hw ready" and
+  wait 40 ms more before capturing.
+- new ALSA controls "DACDRC", "ADCDRC", "DACHPF", "ADCHPF" (enum Off/On),
+  used by rmm (audio_codec_elem_{dac,adc}_{drc,hpf}_en). They switch
+  DDAP_DRC_EN (via dacdrc_enable), ADC_DRC0_EN, DDAP_HPF_EN, ADC_HPF0_EN.
+- sunxi_codec_init(): set DDAP_EN / ADC_DAP0_EN once when a DAC / ADC
+  block is configured in the device tree, always load the DRC/HPF
+  coefficients (same 82 register writes as before), then enable the
+  blocks selected by adcdrc_cfg/adchpf_cfg/dacdrc_cfg/dachpf_cfg.
+- startup()/shutdown() no longer switch the DRC/HPF blocks (and the
+  dac/adc_dap_enable counters are gone): the state set by init or by
+  the controls is kept across open/close.
+- suspend()/resume(): save reg_labels[] with regmap_read() and write
+  them back after sunxi_codec_init() on resume.
+The stock hw_params() also drops the (debug-only) codec_word_size
+assignments; not reproduced, no functional effect.
+
+diff --git a/sound/soc/sunxi/sun8iw19-codec.c b/sound/soc/sunxi/sun8iw19-codec.c
+--- a/sound/soc/sunxi/sun8iw19-codec.c
++++ b/sound/soc/sunxi/sun8iw19-codec.c
+@@ -129,28 +129,6 @@ static void adcdrc_config(struct snd_soc_codec *codec)
+ 	snd_soc_write(codec, SUNXI_ADC_DRC_LKE, 0x0000F45F & 0xFFFF);
+ }
+ 
+-static void adcdrc_enable(struct snd_soc_codec *codec, bool on)
+-{
+-	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
+-
+-	if (on) {
+-		snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-			(0x1 << ADC_DRC0_EN), (0x1 << ADC_DRC0_EN));
+-
+-		if (sunxi_codec->adc_dap_enable++ == 0) {
+-			snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-				(0x1 << ADC_DAP0_EN), (0x1 << ADC_DAP0_EN));
+-		}
+-	} else {
+-		if (--sunxi_codec->adc_dap_enable == 0) {
+-			snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-				(0x1 << ADC_DAP0_EN), (0x0 << ADC_DAP0_EN));
+-		}
+-		snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-			(0x1 << ADC_DRC0_EN), (0x0 << ADC_DRC0_EN));
+-	}
+-}
+-
+ static void adchpf_config(struct snd_soc_codec *codec)
+ {
+ 	/* HPF */
+@@ -158,28 +136,6 @@ static void adchpf_config(struct snd_soc_codec *codec)
+ 	snd_soc_write(codec, SUNXI_ADC_DRC_LHPFC, 0xFFFAC1 & 0xFFFF);
+ }
+ 
+-static void adchpf_enable(struct snd_soc_codec *codec, bool on)
+-{
+-	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
+-
+-	if (on) {
+-		snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-			(0x1 << ADC_HPF0_EN), (0x1 << ADC_HPF0_EN));
+-
+-		if (sunxi_codec->adc_dap_enable++ == 0) {
+-			snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-				(0x1 << ADC_DAP0_EN), (0x1 << ADC_DAP0_EN));
+-		}
+-	} else {
+-		if (--sunxi_codec->adc_dap_enable == 0) {
+-			snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-				(0x1 << ADC_DAP0_EN), (0x0 << ADC_DAP0_EN));
+-		}
+-		snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-			(0x1 << ADC_HPF0_EN), (0x0 << ADC_HPF0_EN));
+-	}
+-}
+-
+ static void dacdrc_config(struct snd_soc_codec *codec)
+ {
+ 	/* Left peak filter attack time */
+@@ -251,10 +207,13 @@ static void dacdrc_config(struct snd_soc_codec *codec)
+ 	snd_soc_write(codec, SUNXI_DAC_DRC_EPSLC, 0x00025600 & 0xFFFF);
+ }
+ 
++/*
++ * DAP master enables (DDAP_EN, ADC_DAP0_EN) are set once in sunxi_codec_init();
++ * the DRC/HPF blocks are switched by sunxi_codec_init() and by the
++ * DACDRC/ADCDRC/DACHPF/ADCHPF controls, no longer by startup/shutdown.
++ */
+ static void dacdrc_enable(struct snd_soc_codec *codec, bool on)
+ {
+-	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
+-
+ 	if (on) {
+ 		/* detect noise when ET enable */
+ 		snd_soc_update_bits(codec, SUNXI_DAC_DRC_CTRL,
+@@ -289,17 +248,7 @@ static void dacdrc_enable(struct snd_soc_codec *codec, bool on)
+ 		snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+ 			(0x1 << DDAP_DRC_EN),
+ 			(0x1 << DDAP_DRC_EN));
+-
+-		if (sunxi_codec->dac_dap_enable++ == 0)
+-			snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+-				(0x1 << DDAP_EN),
+-				(0x1 << DDAP_EN));
+ 	} else {
+-		if (--sunxi_codec->dac_dap_enable == 0)
+-			snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+-				(0x1 << DDAP_EN),
+-				(0x0 << DDAP_EN));
+-
+ 		snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+ 			(0x1 << DDAP_DRC_EN),
+ 			(0x0 << DDAP_DRC_EN));
+@@ -342,30 +291,98 @@ static void dachpf_config(struct snd_soc_codec *codec)
+ 	snd_soc_write(codec, SUNXI_DAC_DRC_LHPFC, 0xFFFAC1 & 0xFFFF);
+ }
+ 
+-static void dachpf_enable(struct snd_soc_codec *codec, bool on)
++/* ALSA controls "DACDRC", "ADCDRC", "DACHPF", "ADCHPF" (Off/On), used by rmm */
++static int sunxi_codec_get_dap_bit(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol,
++			unsigned int reg, unsigned int bit)
+ {
+-	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct snd_soc_codec *codec = snd_soc_component_to_codec(component);
+ 
+-	if (on) {
+-		snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+-			(0x1 << DDAP_HPF_EN),
+-			(0x1 << DDAP_HPF_EN));
++	ucontrol->value.integer.value[0] = (snd_soc_read(codec, reg) >> bit) & 0x1;
+ 
+-		if (sunxi_codec->dac_dap_enable++ == 0)
+-			snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+-				(0x1 << DDAP_EN),
+-				(0x1 << DDAP_EN));
+-	} else {
+-		if (--sunxi_codec->dac_dap_enable == 0)
+-			snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+-				(0x1 << DDAP_EN),
+-				(0x0 << DDAP_EN));
++	return 0;
++}
+ 
+-		snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+-			(0x1 << DDAP_HPF_EN),
+-			(0x0 << DDAP_HPF_EN));
+-	}
++static int sunxi_codec_set_dap_bit(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol,
++			unsigned int reg, unsigned int bit)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct snd_soc_codec *codec = snd_soc_component_to_codec(component);
++	long val = ucontrol->value.integer.value[0];
++
++	if (val != 0 && val != 1)
++		return -EINVAL;
++
++	snd_soc_update_bits(codec, reg, (0x1 << bit), (val << bit));
++
++	return 0;
++}
++
++static int sunxi_codec_get_dacdrc_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	return sunxi_codec_get_dap_bit(kcontrol, ucontrol, SUNXI_DAC_DAP_CTL, DDAP_DRC_EN);
++}
++
++static int sunxi_codec_set_dacdrc_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct snd_soc_codec *codec = snd_soc_component_to_codec(component);
++	long val = ucontrol->value.integer.value[0];
++
++	if (val != 0 && val != 1)
++		return -EINVAL;
++
++	dacdrc_enable(codec, val);
++
++	return 0;
++}
++
++static int sunxi_codec_get_adcdrc_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	return sunxi_codec_get_dap_bit(kcontrol, ucontrol, SUNXI_ADC_DAP_CTL, ADC_DRC0_EN);
++}
++
++static int sunxi_codec_set_adcdrc_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	return sunxi_codec_set_dap_bit(kcontrol, ucontrol, SUNXI_ADC_DAP_CTL, ADC_DRC0_EN);
++}
++
++static int sunxi_codec_get_dachpf_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	return sunxi_codec_get_dap_bit(kcontrol, ucontrol, SUNXI_DAC_DAP_CTL, DDAP_HPF_EN);
++}
++
++static int sunxi_codec_set_dachpf_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	return sunxi_codec_set_dap_bit(kcontrol, ucontrol, SUNXI_DAC_DAP_CTL, DDAP_HPF_EN);
++}
++
++static int sunxi_codec_get_adchpf_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	return sunxi_codec_get_dap_bit(kcontrol, ucontrol, SUNXI_ADC_DAP_CTL, ADC_HPF0_EN);
++}
++
++static int sunxi_codec_set_adchpf_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	return sunxi_codec_set_dap_bit(kcontrol, ucontrol, SUNXI_ADC_DAP_CTL, ADC_HPF0_EN);
+ }
++
++static const char * const sunxi_codec_dap_function[] = {"Off", "On"};
++
++static const struct soc_enum sunxi_codec_dap_enum[] = {
++	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(sunxi_codec_dap_function),
++			sunxi_codec_dap_function),
++};
+ #endif
+ 
+ #ifdef SUNXI_CODEC_HUB_ENABLE
+@@ -505,6 +522,9 @@ static int sunxi_codec_capture_event(struct snd_soc_dapm_widget *w,
+ 		msleep(80);
+ 		snd_soc_update_bits(codec, SUNXI_ADC_FIFOC,
+ 				(0x1<<EN_AD), (0x1<<EN_AD));
++		/* as in the Yi stock kernels: let the ADC settle before capturing */
++		printk("-----> wait adc hw ready \n");
++		msleep(40);
+ 		break;
+ 	case	SND_SOC_DAPM_POST_PMD:
+ 		snd_soc_update_bits(codec, SUNXI_ADC_FIFOC,
+@@ -571,6 +591,20 @@ static const struct snd_kcontrol_new sunxi_codec_controls[] = {
+ 				sunxi_codec_get_hub_mode,
+ 				sunxi_codec_set_hub_mode),
+ #endif
++#ifdef SUNXI_CODEC_DAP_ENABLE
++	SOC_ENUM_EXT("DACDRC", sunxi_codec_dap_enum[0],
++				sunxi_codec_get_dacdrc_mode,
++				sunxi_codec_set_dacdrc_mode),
++	SOC_ENUM_EXT("ADCDRC", sunxi_codec_dap_enum[0],
++				sunxi_codec_get_adcdrc_mode,
++				sunxi_codec_set_adcdrc_mode),
++	SOC_ENUM_EXT("DACHPF", sunxi_codec_dap_enum[0],
++				sunxi_codec_get_dachpf_mode,
++				sunxi_codec_set_dachpf_mode),
++	SOC_ENUM_EXT("ADCHPF", sunxi_codec_dap_enum[0],
++				sunxi_codec_get_adchpf_mode,
++				sunxi_codec_set_adchpf_mode),
++#endif
+ #ifdef CONFIG_SUNXI_ADC_DAUDIO_SYNC
+ 	SOC_ENUM_EXT("codec trigger substream mode",
+ 				sunxi_codec_substream_mode_enum[0],
+@@ -675,17 +709,32 @@ static void sunxi_codec_init(struct snd_soc_codec *codec)
+ 			0x3 << IOPLINE, 0x1 << IOPLINE);
+ 
+ #ifdef SUNXI_CODEC_DAP_ENABLE
+-	if (sunxi_codec->hw_config.adcdrc_cfg)
+-		adcdrc_config(codec);
++	/* DAP master enables, once, if any DRC/HPF block is configured */
++	if (sunxi_codec->hw_config.dacdrc_cfg || sunxi_codec->hw_config.dachpf_cfg)
++		snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
++				(0x1 << DDAP_EN), (0x1 << DDAP_EN));
++	if (sunxi_codec->hw_config.adcdrc_cfg || sunxi_codec->hw_config.adchpf_cfg)
++		snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
++				(0x1 << ADC_DAP0_EN), (0x1 << ADC_DAP0_EN));
+ 
+-	if (sunxi_codec->hw_config.adchpf_cfg)
+-		adchpf_config(codec);
++	/* coefficients always loaded: the blocks can be switched by the controls */
++	adcdrc_config(codec);
++	adchpf_config(codec);
++	dacdrc_config(codec);
++	dachpf_config(codec);
+ 
++	/* default state from the device tree, kept across open/close */
++	if (sunxi_codec->hw_config.adcdrc_cfg)
++		snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
++				(0x1 << ADC_DRC0_EN), (0x1 << ADC_DRC0_EN));
++	if (sunxi_codec->hw_config.adchpf_cfg)
++		snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
++				(0x1 << ADC_HPF0_EN), (0x1 << ADC_HPF0_EN));
+ 	if (sunxi_codec->hw_config.dacdrc_cfg)
+-		dacdrc_config(codec);
+-
++		dacdrc_enable(codec, 1);
+ 	if (sunxi_codec->hw_config.dachpf_cfg)
+-		dachpf_config(codec);
++		snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
++				(0x1 << DDAP_HPF_EN), (0x1 << DDAP_HPF_EN));
+ #endif
+ }
+ 
+@@ -696,21 +745,9 @@ static int sunxi_codec_startup(struct snd_pcm_substream *substream,
+ 	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
+ 
+ 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+-#ifdef SUNXI_CODEC_DAP_ENABLE
+-		if (sunxi_codec->hw_config.dacdrc_cfg)
+-			dacdrc_enable(codec, 1);
+-		if (sunxi_codec->hw_config.dachpf_cfg)
+-			dachpf_enable(codec, 1);
+-#endif
+ 		snd_soc_dai_set_dma_data(dai, substream,
+ 					&sunxi_codec->playback_dma_param);
+ 	} else {
+-#ifdef SUNXI_CODEC_DAP_ENABLE
+-		if (sunxi_codec->hw_config.adcdrc_cfg)
+-			adcdrc_enable(codec, 1);
+-		if (sunxi_codec->hw_config.adchpf_cfg)
+-			adchpf_enable(codec, 1);
+-#endif
+ 		snd_soc_dai_set_dma_data(dai, substream,
+ 				&sunxi_codec->capture_dma_param);
+ 	}
+@@ -868,23 +905,7 @@ static int sunxi_codec_set_sysclk(struct snd_soc_dai *dai,
+ static void sunxi_codec_shutdown(struct snd_pcm_substream *substream,
+ 				struct snd_soc_dai *dai)
+ {
+-#ifdef SUNXI_CODEC_DAP_ENABLE
+-	struct snd_soc_codec *codec = dai->codec;
+-	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
+-
+-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+-		if (sunxi_codec->hw_config.dacdrc_cfg)
+-			dacdrc_enable(codec, 0);
+-		if (sunxi_codec->hw_config.dachpf_cfg)
+-			dachpf_enable(codec, 0);
+-	} else {
+-		if (sunxi_codec->hw_config.adcdrc_cfg)
+-			adcdrc_enable(codec, 0);
+-
+-		if (sunxi_codec->hw_config.adchpf_cfg)
+-			adchpf_enable(codec, 0);
+-	}
+-#endif
++	/* DRC/HPF state is kept: see sunxi_codec_init() and the DAP controls */
+ }
+ 
+ static int sunxi_codec_digital_mute(struct snd_soc_dai *dai, int mute)
+@@ -1067,13 +1088,36 @@ static int sunxi_gpio_iodisable(u32 gpio)
+ 	return ret;
+ }
+ 
++static struct codec_reg_label reg_labels[] = {
++	CODEC_REG_LABEL(SUNXI_DAC_DPC),
++	CODEC_REG_LABEL(SUNXI_DAC_FIFOC),
++	CODEC_REG_LABEL(SUNXI_DAC_FIFOS),
++	CODEC_REG_LABEL(SUNXI_DAC_CNT),
++	CODEC_REG_LABEL(SUNXI_DAC_DG),
++	CODEC_REG_LABEL(SUNXI_ADC_FIFOC),
++	CODEC_REG_LABEL(SUNXI_ADC_FIFOS),
++	CODEC_REG_LABEL(SUNXI_ADC_CNT),
++	CODEC_REG_LABEL(SUNXI_ADC_DG),
++#ifdef SUNXI_CODEC_DAP_ENABLE
++	CODEC_REG_LABEL(SUNXI_DAC_DAP_CTL),
++	CODEC_REG_LABEL(SUNXI_ADC_DAP_CTL),
++#endif
++	CODEC_REG_LABEL_END,
++};
++
+ static int sunxi_codec_suspend(struct snd_soc_codec *codec)
+ {
+ 	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
+ 	struct codec_spk_config *spk_cfg = &(sunxi_codec->spk_config);
++	int i;
+ 
+ 	pr_debug("Enter %s\n", __func__);
+ 
++	/* save the registers (DAP/DRC/HPF state set by the controls), restored on resume */
++	for (i = 0; reg_labels[i].name != NULL; i++)
++		regmap_read(sunxi_codec->regmap, reg_labels[i].address,
++				&reg_labels[i].value);
++
+ 	if (spk_cfg->used)
+ 		sunxi_gpio_iodisable(spk_cfg->spk_gpio);
+ 
+@@ -1090,6 +1134,7 @@ static int sunxi_codec_resume(struct snd_soc_codec *codec)
+ {
+ 	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
+ 	struct codec_spk_config *spk_cfg = &(sunxi_codec->spk_config);
++	int i;
+ 
+ 	pr_debug("Enter %s\n", __func__);
+ 
+@@ -1111,6 +1156,10 @@ static int sunxi_codec_resume(struct snd_soc_codec *codec)
+ 
+ 	sunxi_codec_init(codec);
+ 
++	for (i = 0; reg_labels[i].name != NULL; i++)
++		regmap_write(sunxi_codec->regmap, reg_labels[i].address,
++				reg_labels[i].value);
++
+ 	pr_debug("End %s\n", __func__);
+ 
+ 	return 0;
+@@ -1238,23 +1287,6 @@ static const struct snd_soc_component_driver sunxi_asoc_cpudai_component = {
+ 	.name = "sun8iw19-internal-cpudai",
+ };
+ 
+-static struct codec_reg_label reg_labels[] = {
+-	CODEC_REG_LABEL(SUNXI_DAC_DPC),
+-	CODEC_REG_LABEL(SUNXI_DAC_FIFOC),
+-	CODEC_REG_LABEL(SUNXI_DAC_FIFOS),
+-	CODEC_REG_LABEL(SUNXI_DAC_CNT),
+-	CODEC_REG_LABEL(SUNXI_DAC_DG),
+-	CODEC_REG_LABEL(SUNXI_ADC_FIFOC),
+-	CODEC_REG_LABEL(SUNXI_ADC_FIFOS),
+-	CODEC_REG_LABEL(SUNXI_ADC_CNT),
+-	CODEC_REG_LABEL(SUNXI_ADC_DG),
+-#ifdef SUNXI_CODEC_DAP_ENABLE
+-	CODEC_REG_LABEL(SUNXI_DAC_DAP_CTL),
+-	CODEC_REG_LABEL(SUNXI_ADC_DAP_CTL),
+-#endif
+-	CODEC_REG_LABEL_END,
+-};
+-
+ static ssize_t show_audio_reg(struct device *dev,
+ 			struct device_attribute *attr, char *buf)
+ {

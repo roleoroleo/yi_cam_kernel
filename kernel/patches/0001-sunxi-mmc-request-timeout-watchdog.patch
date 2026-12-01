@@ -1,0 +1,302 @@
+sunxi-mmc: request timeout watchdog
+
+--- a/drivers/mmc/host/sunxi-mmc.h
++++ b/drivers/mmc/host/sunxi-mmc.h
+@@ -25,6 +25,7 @@
+ #include <linux/dma-mapping.h>
+ #include <linux/slab.h>
+ #include <linux/reset.h>
++#include <linux/workqueue.h>
+ 
+ #include <linux/of_address.h>
+ #include <linux/of_gpio.h>
+@@ -363,6 +364,13 @@
+ *If card is inserted too often.
+ */
+ #define SUNXI_DIS_KER_NAT_CD			0x40
++/*
++*Request timeout watchdog
++*Every request arms a delayed work; if no completion arrives within
++*SUNXI_REQ_TIMEOUT_JIFFIES the host is reset (write stuck on busy card)
++*or the request is retried.
++*/
++#define SUNXI_SC_EN_TIMEOUT_DETECT		0x200
+ 
+ /*#define SUNXI_NO_ERASE				0x80*/
+ /*control specal function control,for customer need*/
+@@ -400,8 +408,14 @@
+ 	/*des phy address shift,use for over 4G phy ddrest*/
+ 	size_t des_addr_shift;
+ 	char name[32];
++
++	/* request timeout watchdog, see SUNXI_SC_EN_TIMEOUT_DETECT */
++	struct delayed_work sunxi_timerout_work;
+ };
+ 
++/* 1250 jiffies (12.5 s at HZ=100) */
++#define SUNXI_REQ_TIMEOUT_JIFFIES	1250
++
+ /*the struct as the the kernel version changes,which copy form core/slot-gpio.c*/
+ struct mmc_gpio {
+ 	struct gpio_desc *ro_gpio;
+--- a/drivers/mmc/host/sunxi-mmc.c
++++ b/drivers/mmc/host/sunxi-mmc.c
+@@ -575,6 +575,17 @@
+ 		|| host->mrq_retry) ? SUNXI_FINAL_BHALF : SUNXI_FINAL_END;
+ }
+ 
++/* complete a request, stopping the request timeout watchdog first */
++static void sunxi_mmc_request_done(struct mmc_host *mmc,
++				   struct mmc_request *mrq)
++{
++	struct sunxi_mmc_host *host = mmc_priv(mmc);
++
++	if (host->ctl_spec_cap & SUNXI_SC_EN_TIMEOUT_DETECT)
++		cancel_delayed_work(&host->sunxi_timerout_work);
++	mmc_request_done(mmc, mrq);
++}
++
+ static irqreturn_t sunxi_mmc_irq(int irq, void *dev_id)
+ {
+ 	struct sunxi_mmc_host *host = dev_id;
+@@ -641,7 +652,7 @@
+ 	spin_unlock(&host->lock);
+ 
+ 	if (finalize && (final_ret == SUNXI_FINAL_END))
+-		mmc_request_done(host->mmc, mrq);
++		sunxi_mmc_request_done(host->mmc, mrq);
+ 
+ 	if (sdio_int)
+ 		mmc_signal_sdio_irq(host->mmc);
+@@ -736,9 +747,13 @@
+ 	return -1;
+ }
+ 
+-static irqreturn_t sunxi_mmc_handle_bottom_half(int irq, void *dev_id)
++/*
++ * from_work: called from the request timeout watchdog itself, which must
++ * not cancel_delayed_work_sync() its own work (it would wait for itself)
++ */
++static irqreturn_t sunxi_mmc_handle_do_bottom_half(struct sunxi_mmc_host *host,
++						   bool from_work)
+ {
+-	struct sunxi_mmc_host *host = dev_id;
+ 	struct mmc_request *mrq_stop;
+ 	struct mmc_request *mrq_busy = NULL;
+ 	struct mmc_request *mrq_retry = NULL;
+@@ -773,7 +788,7 @@
+ 		sunxi_mmc_uperf_stat(host, mrq_busy->data, mrq_busy, true);
+ 		smp_wmb();
+ 		spin_unlock_irqrestore(&host->lock, iflags);
+-		mmc_request_done(mmc, mrq_busy);
++		sunxi_mmc_request_done(mmc, mrq_busy);
+ 		return IRQ_HANDLED;
+ 	}
+ 	dev_dbg(mmc_dev(mmc), "no request for busy\n");
+@@ -816,7 +831,7 @@
+ 		smp_wmb();
+ 		spin_unlock_irqrestore(&host->lock, iflags);
+ 
+-		mmc_request_done(mmc, mrq_stop);
++		sunxi_mmc_request_done(mmc, mrq_stop);
+ 		return IRQ_HANDLED;
+ 	}
+ 	dev_dbg(mmc_dev(mmc), "no request for manual stop\n");
+@@ -829,6 +844,10 @@
+ 		struct mmc_data *data = mrq_retry->data;
+ 		cmd = (mrq_retry->sbc && !host->sunxi_mmc_opacmd23) ? mrq_retry->sbc : mrq_retry->cmd;
+ 
++		if ((host->ctl_spec_cap & SUNXI_SC_EN_TIMEOUT_DETECT)
++		    && !from_work)
++			cancel_delayed_work_sync(&host->sunxi_timerout_work);
++
+ 		dev_info(mmc_dev(host->mmc), "*****retry:start*****\n");
+ 
+ 		/***Recover device state and stop host state machine****/
+@@ -900,6 +919,9 @@
+ 		host->mrq_retry = NULL;
+ 		host->wait_dma = wait_dma;
+ 		host->retry_cnt++;
++		if (host->ctl_spec_cap & SUNXI_SC_EN_TIMEOUT_DETECT)
++			queue_delayed_work(system_wq, &host->sunxi_timerout_work,
++					   SUNXI_REQ_TIMEOUT_JIFFIES);
+ 		sunxi_mmc_exe_cmd(host, cmd, cmd_val, imask);
+ 		dev_info(mmc_dev(host->mmc), "*****retry:re-send cmd*****\n");
+ /******************************************************/
+@@ -921,13 +943,14 @@
+ 		cmd->error = -ETIMEDOUT;
+ 		if (mrq_retry->sbc)
+ 			mrq_retry->cmd->error = -ETIMEDOUT;
+-		data->error = -ETIMEDOUT;
++		if (data)
++			data->error = -ETIMEDOUT;
+ 		if (mrq_retry->stop)
+ 			mrq_retry->stop->error = -ETIMEDOUT;
+ /******************************************************/
+ 		smp_wmb();
+ 		spin_unlock_irqrestore(&host->lock, iflags);
+-		mmc_request_done(host->mmc, mrq_retry);
++		sunxi_mmc_request_done(host->mmc, mrq_retry);
+ 		return IRQ_HANDLED;
+ 
+ 	}
+@@ -938,6 +961,119 @@
+ 	return IRQ_HANDLED;
+ }
+ 
++static irqreturn_t sunxi_mmc_handle_bottom_half(int irq, void *dev_id)
++{
++	return sunxi_mmc_handle_do_bottom_half(dev_id, false);
++}
++
++/*
++ * Request timeout watchdog
++ * Runs when a request has not completed SUNXI_REQ_TIMEOUT_JIFFIES after
++ * it was issued:
++ * - no interrupt pending: the request is retried through the bottom half;
++ * - write still moving data: wait up to 2 s for the card, then reset the
++ *   host and fail the request with -ETIMEDOUT;
++ * - anything else: only logged.
++ *
++ * Differences: host->mrq is cleared before a retry (so after "retry:give up"
++ * every later request failed with "request already pending").
++ * Requests without data are reset instead of retried (the retry path needs
++ * data), the scatterlist is unmapped before the request is failed or retried,
++ * and the request is completed outside the spinlock.
++ */
++static void sunxi_timerout_handle(struct work_struct *work)
++{
++	struct sunxi_mmc_host *host = container_of(to_delayed_work(work),
++						   struct sunxi_mmc_host,
++						   sunxi_timerout_work);
++	struct mmc_host *mmc = host->mmc;
++	struct mmc_request *mrq = NULL;
++	struct mmc_data *data;
++	unsigned long iflags;
++	u32 rint, idst;
++	int i, rval;
++
++	spin_lock_irqsave(&host->lock, iflags);
++	dev_err(mmc_dev(mmc), "timer timout\n");
++
++	if (!host->mrq || host->manual_stop_mrq || host->mrq_busy
++	    || host->mrq_retry) {
++		dev_err(mmc_dev(mmc), "no request running\n");
++		goto out;
++	}
++	data = host->mrq->data;
++
++	/*raw interrupts except data requests, idma tx/rx done */
++	rint = mmc_readl(host, REG_RINTR);
++	idst = mmc_readl(host, REG_IDST);
++	if (!(rint & 0xffce) && !(idst & 0x3)) {
++		if (!data)
++			goto reset;
++		dev_info(mmc_dev(mmc), "timeout retry\n");
++		mmc_writel(host, REG_IMASK, host->sdio_imask | host->dat3_imask);
++		dma_unmap_sg(mmc_dev(mmc), data->sg, data->sg_len,
++			     sunxi_mmc_get_dma_dir(data));
++		data->host_cookie = COOKIE_UNMAPPED;
++		host->mrq_retry = host->mrq;
++		host->mrq = NULL;
++		host->int_sum = 0;
++		host->wait_dma = false;
++		spin_unlock_irqrestore(&host->lock, iflags);
++		sunxi_mmc_handle_do_bottom_half(host, true);
++		return;
++	}
++
++	dev_info(mmc_dev(mmc), "transfering\n");
++	if (!data || !(data->flags & MMC_DATA_WRITE))
++		goto out;
++
++	for (i = 1; i >= 0; i--) {
++		if (mmc_readl(host, REG_BBCR) - mmc_readl(host, REG_CBCR)
++		    >= 1024) {
++			dev_err(mmc_dev(mmc), "card maybe busy too long %d\n", i);
++			spin_unlock_irqrestore(&host->lock, iflags);
++			sunxi_dump_reg(mmc);
++			msleep(1000);
++			spin_lock_irqsave(&host->lock, iflags);
++		}
++	}
++
++reset:
++	sunxi_mmc_regs_save(host);
++	spin_unlock_irqrestore(&host->lock, iflags);
++	sunxi_mmc_bus_clk_en(host, 0);
++	sunxi_mmc_bus_clk_en(host, 1);
++	sunxi_mmc_regs_restore(host);
++	rval = host->sunxi_mmc_oclk_en(host, 1);
++	dev_err(mmc_dev(mmc), "\t\t\ttoo busy:re update clk\n");
++	if (rval)
++		dev_err(mmc_dev(mmc), "retry:update clk failed %s %d\n",
++			__func__, __LINE__);
++	dev_err(mmc_dev(mmc), "\t\t\ttoo busy:host reset and reg recover ok\n");
++
++	spin_lock_irqsave(&host->lock, iflags);
++	mrq = host->mrq;
++	if (!mrq)	/* completed by the irq meanwhile */
++		goto out;
++	mrq->cmd->error = -ETIMEDOUT;
++	if (mrq->data) {
++		mrq->data->error = -ETIMEDOUT;
++		dma_unmap_sg(mmc_dev(mmc), mrq->data->sg, mrq->data->sg_len,
++			     sunxi_mmc_get_dma_dir(mrq->data));
++		mrq->data->host_cookie = COOKIE_UNMAPPED;
++	}
++	if (mrq->stop)
++		mrq->stop->error = -ETIMEDOUT;
++	host->int_sum = 0;
++	host->mrq = NULL;
++	host->wait_dma = false;
++	dev_err(mmc_dev(mmc), "too busy:done\n");
++out:
++	spin_unlock_irqrestore(&host->lock, iflags);
++	if (mrq)
++		sunxi_mmc_request_done(mmc, mrq);
++}
++
+ s32 sunxi_mmc_update_clk(struct sunxi_mmc_host *host)
+ {
+ 	u32 rval;
+@@ -1555,6 +1691,9 @@
+ 
+ 	sunxi_mmc_parse_cmd(mmc, cmd, &cmd_val, &imask, &wait_dma);
+ 
++	if (host->ctl_spec_cap & SUNXI_SC_EN_TIMEOUT_DETECT)
++		cancel_delayed_work_sync(&host->sunxi_timerout_work);
++
+ 	dev_dbg(mmc_dev(mmc), "cmd %d(%08x) arg %x ie 0x%08x len %d\n",
+ 		cmd_val & 0x3f, cmd_val, cmd->arg, imask,
+ 		mrq->data ? mrq->data->blksz * mrq->data->blocks : 0);
+@@ -1603,6 +1742,9 @@
+ 
+ 	host->mrq = mrq;
+ 	host->wait_dma = wait_dma;
++	if (host->ctl_spec_cap & SUNXI_SC_EN_TIMEOUT_DETECT)
++		queue_delayed_work(system_wq, &host->sunxi_timerout_work,
++				   SUNXI_REQ_TIMEOUT_JIFFIES);
+ 	sunxi_mmc_exe_cmd(host, cmd, cmd_val, imask);
+ /******************************************************/
+ 	smp_wmb();
+@@ -2312,6 +2454,10 @@
+ 		goto error_disable_clk_mmc;
+ 	}
+ 
++	if (host->ctl_spec_cap & SUNXI_SC_EN_TIMEOUT_DETECT)
++		INIT_DELAYED_WORK(&host->sunxi_timerout_work,
++				  sunxi_timerout_handle);
++
+ 	disable_irq(host->irq);
+ 
+ 	clk_disable_unprepare(host->clk_mmc);
+@@ -2588,6 +2734,8 @@
+ 	struct sunxi_mmc_host *host = mmc_priv(mmc);
+ 
+ 	mmc_remove_host(mmc);
++	if (host->ctl_spec_cap & SUNXI_SC_EN_TIMEOUT_DETECT)
++		cancel_delayed_work_sync(&host->sunxi_timerout_work);
+ 	disable_irq(host->irq);
+ 	sunxi_mmc_reset_host(host);
+ 

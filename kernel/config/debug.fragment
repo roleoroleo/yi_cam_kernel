@@ -1,0 +1,5 @@
+# Diagnostic variant
+# Use with "initcall_blacklist=sunxi_uart_init keep_bootcon initcall_debug=1" on the kernel command line.
+CONFIG_DEBUG_LL=y
+CONFIG_DEBUG_SUNXI_UART0=y
+CONFIG_EARLY_PRINTK=y
