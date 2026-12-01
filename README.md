@@ -106,8 +106,7 @@ Sources: [lindenis-v833-lichee-linux-4.9](https://github.com/lindenis-org/linden
 ## Compatibility
 
 Tested on the following models (variant `v2`):
+- y20ga
 - y21ga
 - y211ga
 - y291ga
-
-Variant `v1a` tested on the y20ga. `v1b` is built from the analysis of the stock firmware (exported symbols, modules) and has not been tested on a camera yet.
