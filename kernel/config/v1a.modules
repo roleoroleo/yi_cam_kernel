@@ -1,8 +1,7 @@
-# Stock modules rebuilt for v1a (y20ga, y25ga, y30qa): <name on the camera> [<built .ko>]
+# Modules rebuilt for v1a (y20ga, y25ga, y30qa): <name on the camera> [<built .ko>]
 # Wi-Fi (8189fs) built by scripts/wifi.sh
-# Not rebuildable (no source): cpld_periph (other version than patch 0013), cpld_periph_test; ssp_ms41909 (older version than patch 0012)
-# pid_list built from patch 0011
-# Sensors: gc2053_mipi, sc2232_mipi, sp2305_mipi built under a name per camera (patch 0030), the same code
+# Sensors: gc2053_mipi, sc2232_mipi, sp2305_mipi built under a name per camera, the same code
+# NPU: sun8i_npu_bsp (/dev/npu)
 evdev.ko
 gc2053_mipi.ko gc2053_mipi_y20ga.ko y20ga
 gc2053_mipi.ko gc2053_mipi_y25ga.ko y25ga
@@ -30,3 +29,4 @@ videobuf2-v4l2.ko
 vin_io.ko
 vin_v4l2.ko
 pid_list.ko
+sun8i_npu_bsp.ko
