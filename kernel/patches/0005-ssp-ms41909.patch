@@ -1,21 +1,44 @@
-ssp_ms41909: /dev/ssp, pan/tilt stepper motors (version of the y21ga, y211ga, y291ga)
+ssp_ms41909: /dev/ssp, pan/tilt stepper motors, one module per camera
 
+- ssp_ms41909.c: version of the y21ga, y211ga, y291ga; built for the
+  y21ga, y211ga, y211ba, y213ga, y29ga, y291ga, r35gb, r37gb, and the r40ga
+  (1250-step tilt range, 2:1 ratio by default);
+- h30ga: pan always on AB, ranges 4100 x 1250; hw parameter mode 0664;
+- h52ga, h51ga: older version (run time in ms, speeds from the step
+  ratio, speed 10 set by ioctl 5); h60ga: the same with the end of the
+  run checked before each step; r30gb, y28ga: with the hw[8] motor choice
+  and the y21ga ranges.
+
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index 69d455e..7d25e55 100644
 --- a/drivers/misc/Makefile
 +++ b/drivers/misc/Makefile
-@@ -2,6 +2,7 @@
- # Makefile for misc devices that really don't fit anywhere else.
- #
+@@ -78,3 +78,19 @@ $(obj)/lkdtm_rodata_objcopy.o: $(obj)/lkdtm_rodata.o FORCE
  
+ obj-$(CONFIG_SUNXI_RFKILL)      += sunxi-rf/
+ obj-y				+= leds/
 +obj-m				+= ssp_ms41909.o
- obj-$(CONFIG_IBM_ASM)		+= ibmasm/
- obj-$(CONFIG_AD525X_DPOT)	+= ad525x_dpot.o
- obj-$(CONFIG_AD525X_DPOT_I2C)	+= ad525x_dpot-i2c.o
++obj-m				+= ssp_ms41909_h30ga.o
++obj-m				+= ssp_ms41909_h51ga.o
++obj-m				+= ssp_ms41909_h52ga.o
++obj-m				+= ssp_ms41909_h60ga.o
++obj-m				+= ssp_ms41909_r30gb.o
++obj-m				+= ssp_ms41909_r35gb.o
++obj-m				+= ssp_ms41909_r37gb.o
++obj-m				+= ssp_ms41909_r40ga.o
++obj-m				+= ssp_ms41909_y211ba.o
++obj-m				+= ssp_ms41909_y211ga.o
++obj-m				+= ssp_ms41909_y213ga.o
++obj-m				+= ssp_ms41909_y21ga.o
++obj-m				+= ssp_ms41909_y28ga.o
++obj-m				+= ssp_ms41909_y291ga.o
++obj-m				+= ssp_ms41909_y29ga.o
 diff --git a/drivers/misc/ssp_ms41909.c b/drivers/misc/ssp_ms41909.c
 new file mode 100644
-index 000000000..22b0613e8
+index 0000000..7241ca3
 --- /dev/null
 +++ b/drivers/misc/ssp_ms41909.c
-@@ -0,0 +1,560 @@
+@@ -0,0 +1,684 @@
 +/*
 + * ssp_ms41909: pan/tilt stepper motors of the Yi PTZ cameras.
 + *
@@ -37,9 +60,27 @@ index 000000000..22b0613e8
 + * [47] [48] x/y speed code. It is not checked: the string must be at least 49
 + * characters long.
 + *
-+ * This is the version of the y21ga, y211ga and y291ga. The h52ga (hw string of
-+ * 32 characters, fixed speeds) and the y25ga/y30qa have older versions with
-+ * other code: this one must not replace them.
++ * This is the version of the y21ga, y211ga and y291ga. With SSP_H30GA
++ * (ssp_ms41909_h30ga.c) the version of the h30ga: pan always on the AB motor
++ * ([8] not used), default ranges 4100 x 1250 steps instead of 4040 x 956.
++ * With SSP_H52GA (ssp_ms41909_h52ga.c) the older version of the h52ga and
++ * h51ga: as the h30ga one, but the run time is kept in ms, the speeds come
++ * from the step ratio (3000 and 2000 us per step divided by it) and not from
++ * the hw string ([47] [48] not used, 31 characters are enough), and the move
++ * speed selects them: 0 the first pair, 10 the pair set by ioctl 5, other
++ * values keep the current periods. hw[12] is compared after subtracting '0',
++ * so the ratio is always 1/1 with a digit there.
++ * With SSP_H60GA (ssp_ms41909_h60ga.c) the newer version of the h60ga: the
++ * h52ga one, but the end of the run is checked before counting the step, so
++ * the motor stops one step later.
++ * With SSP_R30GB (ssp_ms41909_r30gb.c) the version of the r30gb: the h52ga
++ * one, but with the [8] motor choice, the 4040 x 956 default ranges and the
++ * data layout of the y21ga version.
++ * With SSP_R40GA (ssp_ms41909_r40ga.c) the version of the r40ga: this one with
++ * a default y range of 1250 steps and the 2/1 step ratio for any [12] but '1'
++ * and '3'.
++ * The y25ga/y30qa have older versions with other code: this one must not
++ * replace them.
 + */
 +#include <linux/module.h>
 +#include <linux/kernel.h>
@@ -52,6 +93,16 @@ index 000000000..22b0613e8
 +#include <linux/uaccess.h>
 +
 +#define SSP_MAGIC	'm'
++
++#ifdef SSP_H60GA
++#define SSP_H52GA
++#endif
++#if defined(SSP_H52GA) && !defined(SSP_R30GB)
++#define SSP_H30GA	/* pan always on AB, 4100 x 1250, data layout */
++#endif
++#ifdef SSP_R30GB
++#define SSP_H52GA
++#endif
 +
 +/* PH0..PH7 */
 +#define AB_BLACK	224
@@ -90,21 +141,37 @@ index 000000000..22b0613e8
 +	unsigned int y_time;
 +};
 +
++#ifdef SSP_H60GA
++static unsigned int elapsed;
++static struct ptz_ctrl_u2k ptz_ctrl_u2k;
++static struct ptz_ctrl_k2u ptz_ctrl_k2u;
++static int x_period;
++#else
 +static struct ptz_ctrl_u2k ptz_ctrl_u2k;
 +static int x_period;
 +static unsigned int elapsed;
 +static struct ptz_ctrl_k2u ptz_ctrl_k2u;
++#endif
 +static int y_period;
 +static struct hrtimer moto_timer;
 +static int x_max;
 +static int y_max;
 +static int x_speed;
 +static int y_speed;
++#ifdef SSP_H52GA
++static int x_speed10;	/* speed 10 of ioctl 2, set by ioctl 5 */
++static int y_speed10;
++#endif
 +static int x_ratio;
 +static int y_ratio;
 +
++#ifndef SSP_H30GA
 +static char *hw = "";
++#endif
 +static int step_index = 1;
++#ifdef SSP_H30GA
++static char *hw = "";
++#endif
 +
 +static int ssp_open(struct inode *inode, struct file *filp)
 +{
@@ -245,6 +312,15 @@ index 000000000..22b0613e8
 +{
 +	ktime_t kt;
 +
++#ifdef SSP_H60GA
++	/* checked before counting the step */
++	if (elapsed >= ptz_ctrl_u2k.step * 1000) {
++		ab_off();
++		cd_off();
++		ptz_ctrl_k2u.running = 0;
++		return HRTIMER_NORESTART;
++	}
++#endif
 +	if (ptz_ctrl_u2k.dir == DIR_LEFT || ptz_ctrl_u2k.dir == DIR_RIGHT) {
 +		elapsed += x_period;
 +		ptz_ctrl_k2u.x_time += x_period;
@@ -263,19 +339,28 @@ index 000000000..22b0613e8
 +		printk("ptz_ctrl_u2k.dir(%d) error !!! \n", ptz_ctrl_u2k.dir);
 +	}
 +
++#ifndef SSP_H60GA
++#ifdef SSP_H52GA
++	if (elapsed >= ptz_ctrl_u2k.step * 1000) {
++#else
 +	if (elapsed >= ptz_ctrl_u2k.step) {
++#endif
 +		ab_off();
 +		cd_off();
 +		ptz_ctrl_k2u.running = 0;
 +		return HRTIMER_NORESTART;
 +	}
++#endif
 +
++#ifndef SSP_H30GA
 +	if (hw[8] == '2') {
 +		if (ptz_ctrl_u2k.dir == DIR_LEFT || ptz_ctrl_u2k.dir == DIR_RIGHT)
 +			cd_step(step_index);
 +		else if (ptz_ctrl_u2k.dir == DIR_UP || ptz_ctrl_u2k.dir == DIR_DOWN)
 +			ab_step(step_index);
-+	} else {
++	} else
++#endif
++	{
 +		if (ptz_ctrl_u2k.dir == DIR_LEFT || ptz_ctrl_u2k.dir == DIR_RIGHT)
 +			ab_step(step_index);
 +		else if (ptz_ctrl_u2k.dir == DIR_UP || ptz_ctrl_u2k.dir == DIR_DOWN)
@@ -343,6 +428,25 @@ index 000000000..22b0613e8
 +			return -EFAULT;
 +		}
 +		hrtimer_cancel(&moto_timer);
++#ifdef SSP_H52GA
++		/* ms */
++		if (ptz_ctrl_u2k.step == 0) {
++			if (ptz_ctrl_u2k.dir == DIR_LEFT || ptz_ctrl_u2k.dir == DIR_RIGHT)
++				ptz_ctrl_u2k.step = (unsigned int)(x_max * x_speed) / 1000;
++			else
++				ptz_ctrl_u2k.step = (unsigned int)(y_max * y_speed) / 1000;
++		} else {
++			ptz_ctrl_u2k.step = ptz_ctrl_u2k.step / 10;
++		}
++		ptz_ctrl_k2u.dir = ptz_ctrl_u2k.dir;
++		if (ptz_ctrl_u2k.speed == 0) {
++			x_period = x_speed;
++			y_period = y_speed;
++		} else if (ptz_ctrl_u2k.speed == 10) {
++			x_period = x_speed10;
++			y_period = y_speed10;
++		}
++#else
 +		if (ptz_ctrl_u2k.step == 0) {
 +			if (ptz_ctrl_u2k.dir == DIR_LEFT || ptz_ctrl_u2k.dir == DIR_RIGHT)
 +				ptz_ctrl_u2k.step = x_max * x_speed;
@@ -354,8 +458,10 @@ index 000000000..22b0613e8
 +		ptz_ctrl_k2u.dir = ptz_ctrl_u2k.dir;
 +		x_period = x_speed;
 +		y_period = y_speed;
++#endif
 +
 +		/* motors_enable: the other motor off */
++#ifndef SSP_H30GA
 +		if (hw[8] == '2') {
 +			if (ptz_ctrl_u2k.dir == DIR_LEFT || ptz_ctrl_u2k.dir == DIR_RIGHT)
 +				ab_off();
@@ -363,7 +469,9 @@ index 000000000..22b0613e8
 +				cd_off();
 +			else
 +				printk("motors_enable, dir error !!! \n");
-+		} else {
++		} else
++#endif
++		{
 +			if (ptz_ctrl_u2k.dir == DIR_LEFT || ptz_ctrl_u2k.dir == DIR_RIGHT)
 +				cd_off();
 +			else if (ptz_ctrl_u2k.dir == DIR_UP || ptz_ctrl_u2k.dir == DIR_DOWN)
@@ -384,8 +492,13 @@ index 000000000..22b0613e8
 +			printk("ssp---copy ptz_ctrl args from user failed!\n");
 +			return -EFAULT;
 +		}
++#ifdef SSP_H52GA
++		x_speed10 = ptz_ctrl_u2k.x_speed;
++		y_speed10 = ptz_ctrl_u2k.y_speed;
++#else
 +		x_speed = ptz_ctrl_u2k.x_speed;
 +		y_speed = ptz_ctrl_u2k.y_speed;
++#endif
 +		break;
 +	default:
 +		return -1;
@@ -411,6 +524,18 @@ index 000000000..22b0613e8
 +	.fops	= &ssp_fops,
 +};
 +
++#ifdef SSP_H30GA
++#define X_RANGE	4100
++#define Y_RANGE	1250
++#elif defined(SSP_R40GA)
++#define X_RANGE	4040
++#define Y_RANGE	1250
++#else
++#define X_RANGE	4040
++#define Y_RANGE	956
++#endif
++
++#ifndef SSP_H52GA
 +/* speed code of the hw string -> us per step; other codes keep the current value */
 +static inline void speed_code(unsigned char code, int *speed)
 +{
@@ -433,13 +558,18 @@ index 000000000..22b0613e8
 +	else if (code == 1)
 +		*speed = 4500;
 +}
++#endif
 +
 +static int __init hi_ssp_init(void)
 +{
 +	int ret;
 +	int x_step, y_step;
++#ifdef SSP_H52GA
++	int ratio;
++#else
 +	unsigned char x_code, y_code;
 +	char ratio;
++#endif
 +
 +	ret = misc_register(&ssp_misc);
 +	if (ret) {
@@ -513,11 +643,17 @@ index 000000000..22b0613e8
 +	}
 +
 +parse:
++#ifdef SSP_H52GA
++	ratio = hw[12] - '0';
++#else
 +	ratio = hw[12];
++#endif
 +	x_step = (hw[23] - '0') * 1000 + (hw[24] - '0') * 100 + (hw[25] - '0') * 10 + (hw[26] - '0');
 +	y_step = (hw[27] - '0') * 1000 + (hw[28] - '0') * 100 + (hw[29] - '0') * 10 + (hw[30] - '0');
++#ifndef SSP_H52GA
 +	x_code = hw[47] - '0';
 +	y_code = hw[48] - '0';
++#endif
 +	printk("hw8_xy:[%d],hw12_ab_cd_ratio[%d],hw23_26_x_step:[%d],hw27_30_y_step:[%d]\n",
 +	       hw[8] - '0', ratio, x_step, y_step);
 +
@@ -531,21 +667,32 @@ index 000000000..22b0613e8
 +		x_ratio = 1;
 +		y_ratio = 2;
 +	} else {
++#ifdef SSP_R40GA
++		x_ratio = 2;	/* r40ga: any other character as '2' */
++#else
 +		x_ratio = 1;
++#endif
 +		y_ratio = 1;
 +	}
 +
 +	if (x_step == 0)
-+		x_max = 4040 * x_ratio;
++		x_max = X_RANGE * x_ratio;
 +	else
 +		x_max = x_step * x_ratio;
 +	if (y_step == 0)
-+		y_max = 956 * y_ratio;
++		y_max = Y_RANGE * y_ratio;
 +	else
 +		y_max = y_step * y_ratio;
 +
++#ifdef SSP_H52GA
++	x_speed10 = 2000 / x_ratio;
++	y_speed10 = 2000 / y_ratio;
++	x_speed = 3000 / x_ratio;
++	y_speed = 3000 / y_ratio;
++#else
 +	speed_code(x_code, &x_speed);
 +	speed_code(y_code, &y_speed);
++#endif
 +
 +	hrtimer_init(&moto_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 +	moto_timer.function = moto_timer_fn;
@@ -574,5 +721,140 @@ index 000000000..22b0613e8
 +module_init(hi_ssp_init);
 +module_exit(hi_ssp_exit);
 +
-+module_param(hw, charp, 0444);
++module_param(hw, charp, 0664);
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/misc/ssp_ms41909_h30ga.c b/drivers/misc/ssp_ms41909_h30ga.c
+new file mode 100644
+index 0000000..aa5f395
+--- /dev/null
++++ b/drivers/misc/ssp_ms41909_h30ga.c
+@@ -0,0 +1,3 @@
++/* ssp_ms41909 built as the stock ssp_ms41909.ko of the h30ga */
++#define SSP_H30GA
++#include "ssp_ms41909.c"
+diff --git a/drivers/misc/ssp_ms41909_h51ga.c b/drivers/misc/ssp_ms41909_h51ga.c
+new file mode 100644
+index 0000000..66f2602
+--- /dev/null
++++ b/drivers/misc/ssp_ms41909_h51ga.c
+@@ -0,0 +1,3 @@
++/* ssp_ms41909 built as the stock ssp_ms41909.ko of the h51ga (the same as the h52ga one) */
++#define SSP_H52GA
++#include "ssp_ms41909.c"
+diff --git a/drivers/misc/ssp_ms41909_h52ga.c b/drivers/misc/ssp_ms41909_h52ga.c
+new file mode 100644
+index 0000000..d9ca52f
+--- /dev/null
++++ b/drivers/misc/ssp_ms41909_h52ga.c
+@@ -0,0 +1,3 @@
++/* ssp_ms41909 built as the stock ssp_ms41909.ko of the h52ga and h51ga */
++#define SSP_H52GA
++#include "ssp_ms41909.c"
+diff --git a/drivers/misc/ssp_ms41909_h60ga.c b/drivers/misc/ssp_ms41909_h60ga.c
+new file mode 100644
+index 0000000..c97e198
+--- /dev/null
++++ b/drivers/misc/ssp_ms41909_h60ga.c
+@@ -0,0 +1,3 @@
++/* ssp_ms41909 built as the stock ssp_ms41909.ko of the h60ga (firmware 9.0.27.19 and later) */
++#define SSP_H60GA
++#include "ssp_ms41909.c"
+diff --git a/drivers/misc/ssp_ms41909_r30gb.c b/drivers/misc/ssp_ms41909_r30gb.c
+new file mode 100644
+index 0000000..53ea7b3
+--- /dev/null
++++ b/drivers/misc/ssp_ms41909_r30gb.c
+@@ -0,0 +1,8 @@
++/*
++ * ssp_ms41909 of the r30gb: the h52ga version (run time in ms, speeds from the
++ * step ratio) with the [8] motor choice, 4040 x 956 default ranges and the
++ * data layout of the y21ga version.
++ */
++#define SSP_R30GB
++
++#include "ssp_ms41909.c"
+diff --git a/drivers/misc/ssp_ms41909_r35gb.c b/drivers/misc/ssp_ms41909_r35gb.c
+new file mode 100644
+index 0000000..2be77fe
+--- /dev/null
++++ b/drivers/misc/ssp_ms41909_r35gb.c
+@@ -0,0 +1,2 @@
++/* ssp_ms41909 built as the stock module of the r35gb (the same code as the y291ga one) */
++#include "ssp_ms41909.c"
+diff --git a/drivers/misc/ssp_ms41909_r37gb.c b/drivers/misc/ssp_ms41909_r37gb.c
+new file mode 100644
+index 0000000..1e26ab5
+--- /dev/null
++++ b/drivers/misc/ssp_ms41909_r37gb.c
+@@ -0,0 +1,2 @@
++/* ssp_ms41909 built as the stock module of the r37gb (the same code as the y291ga one) */
++#include "ssp_ms41909.c"
+diff --git a/drivers/misc/ssp_ms41909_r40ga.c b/drivers/misc/ssp_ms41909_r40ga.c
+new file mode 100644
+index 0000000..8dfe167
+--- /dev/null
++++ b/drivers/misc/ssp_ms41909_r40ga.c
+@@ -0,0 +1,3 @@
++/* ssp_ms41909 built as the stock ssp_ms41909.ko of the r40ga */
++#define SSP_R40GA
++#include "ssp_ms41909.c"
+diff --git a/drivers/misc/ssp_ms41909_y211ba.c b/drivers/misc/ssp_ms41909_y211ba.c
+new file mode 100644
+index 0000000..0e751aa
+--- /dev/null
++++ b/drivers/misc/ssp_ms41909_y211ba.c
+@@ -0,0 +1,2 @@
++/* ssp_ms41909 built as the stock ssp_ms41909.ko of the y211ba (the y291ga code) */
++#include "ssp_ms41909.c"
+diff --git a/drivers/misc/ssp_ms41909_y211ga.c b/drivers/misc/ssp_ms41909_y211ga.c
+new file mode 100644
+index 0000000..fcbde1b
+--- /dev/null
++++ b/drivers/misc/ssp_ms41909_y211ga.c
+@@ -0,0 +1,2 @@
++/* ssp_ms41909 built as the stock ssp_ms41909.ko of the y211ga (the base version, patch 0012) */
++#include "ssp_ms41909.c"
+diff --git a/drivers/misc/ssp_ms41909_y213ga.c b/drivers/misc/ssp_ms41909_y213ga.c
+new file mode 100644
+index 0000000..88ad13e
+--- /dev/null
++++ b/drivers/misc/ssp_ms41909_y213ga.c
+@@ -0,0 +1,2 @@
++/* ssp_ms41909 built as the stock ssp_ms41909.ko of the y213ga (the y291ga code) */
++#include "ssp_ms41909.c"
+diff --git a/drivers/misc/ssp_ms41909_y21ga.c b/drivers/misc/ssp_ms41909_y21ga.c
+new file mode 100644
+index 0000000..68309bb
+--- /dev/null
++++ b/drivers/misc/ssp_ms41909_y21ga.c
+@@ -0,0 +1,2 @@
++/* ssp_ms41909 built as the stock ssp_ms41909.ko of the y21ga (the base version, patch 0012) */
++#include "ssp_ms41909.c"
+diff --git a/drivers/misc/ssp_ms41909_y28ga.c b/drivers/misc/ssp_ms41909_y28ga.c
+new file mode 100644
+index 0000000..3146278
+--- /dev/null
++++ b/drivers/misc/ssp_ms41909_y28ga.c
+@@ -0,0 +1,6 @@
++/*
++ * ssp_ms41909 built as the stock ssp_ms41909.ko of the y28ga (the r30gb code)
++ */
++#define SSP_R30GB
++
++#include "ssp_ms41909.c"
+diff --git a/drivers/misc/ssp_ms41909_y291ga.c b/drivers/misc/ssp_ms41909_y291ga.c
+new file mode 100644
+index 0000000..e553f02
+--- /dev/null
++++ b/drivers/misc/ssp_ms41909_y291ga.c
+@@ -0,0 +1,2 @@
++/* ssp_ms41909 built as the stock ssp_ms41909.ko of the y291ga (the base version, patch 0012) */
++#include "ssp_ms41909.c"
+diff --git a/drivers/misc/ssp_ms41909_y29ga.c b/drivers/misc/ssp_ms41909_y29ga.c
+new file mode 100644
+index 0000000..4f01c12
+--- /dev/null
++++ b/drivers/misc/ssp_ms41909_y29ga.c
+@@ -0,0 +1,2 @@
++/* ssp_ms41909 built as the stock ssp_ms41909.ko of the y29ga (the y291ga code) */
++#include "ssp_ms41909.c"

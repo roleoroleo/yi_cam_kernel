@@ -66,7 +66,7 @@ HOSTCF="-O2 -fomit-frame-pointer -std=gnu89 -fcommon"
 mkdir -p "$KOUT"
 
 # project patches (kernel/patches/*.patch), applied to the sources only once. Later patches can
-# change the same files as earlier ones (0014 over 0007/0010), so a patch cannot be checked on its
+# change the same files as earlier ones, so a patch cannot be checked on its
 # own: on a copy of the files they touch, the applied patches are removed newest first and the
 # whole series is applied in order; only the files whose content changes are written to $KSRC
 # (the others keep their timestamps and are not rebuilt).

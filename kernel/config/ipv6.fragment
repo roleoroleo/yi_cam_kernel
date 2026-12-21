@@ -2,7 +2,7 @@
 # IPv6 as a module (ipv6.ko): built in, the v2 kernel would not fit in its boot partition.
 # IPv6 changes kernel structures (struct net, struct sock): the modules of a build without
 # it, the stock ones included, must not be loaded on this kernel, even though vermagic is the same.
-# Patch 0015 keeps the IPv6 objects used by built-in code in the kernel.
+# Patch 0008 keeps the IPv6 objects used by built-in code in the kernel.
 CONFIG_IPV6=m
 # CONFIG_IPV6_SIT is not set
 # CONFIG_INET6_XFRM_MODE_TRANSPORT is not set

@@ -1,12 +1,12 @@
 sun8i_npu_bsp: /dev/npu for the V831 NPU (NNA, NVDLA nv_small), used by avd for the AI detection
 
 diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
-index a436f58..1d9ff53 100644
+index 1a2c4a3..b093b24 100644
 --- a/drivers/misc/Makefile
 +++ b/drivers/misc/Makefile
-@@ -94,3 +94,4 @@ $(obj)/lkdtm_rodata_objcopy.o: $(obj)/lkdtm_rodata.o FORCE
- obj-$(CONFIG_SUNXI_RFKILL)      += sunxi-rf/
- obj-y				+= leds/
+@@ -112,3 +112,4 @@ obj-m				+= cpld_periph_y291ga.o
+ obj-m				+= cpld_periph_y29ga.o
+ obj-m				+= cpld_periph_y623.o
  obj-m				+= pid_list.o
 +obj-m				+= sun8i_npu_bsp.o
 diff --git a/drivers/misc/sun8i-npu.h b/drivers/misc/sun8i-npu.h
@@ -54,7 +54,7 @@ index 0000000..d36bb97
 +#endif
 diff --git a/drivers/misc/sun8i_npu_bsp.c b/drivers/misc/sun8i_npu_bsp.c
 new file mode 100644
-index 0000000..8a93c42
+index 0000000..396c384
 --- /dev/null
 +++ b/drivers/misc/sun8i_npu_bsp.c
 @@ -0,0 +1,423 @@

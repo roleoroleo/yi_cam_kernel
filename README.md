@@ -76,7 +76,7 @@ Wi-Fi modules, also in `kernel/out/<variant>/<model>/modules/`:
 
 | Module | Variant | Source |
 |---|---|---|
-| `8188fu.ko` | v1b, v2 (r30gb and r40ga only) | kernel tree (patch 0006) |
+| `8188fu.ko` | v1b, v2 (r30gb and r40ga only) | kernel tree (patch 0003) |
 | `8189fs.ko` | v1a, v2 | [jwrdegoede/rtl8189ES_linux](https://github.com/jwrdegoede/rtl8189ES_linux) v5.7.9 |
 | `atbm603x_wifi_usb.ko` | v2 | [openipc/atbm_60xx](https://github.com/openipc/atbm_60xx) |
 | `experimental/ssv6155.ko` + `ssv6x5x-sw.bin` | v2m | [fack188/ssv6x5x](https://github.com/fack188/ssv6x5x), experimental (see below) |
@@ -123,39 +123,19 @@ mkimage -l kernel_<model>
 | `firmware_usb.h` | AltoBeam firmware for `atbm603x_wifi_usb` |
 | `kernel/config/camera.fragment` | differences from the defconfig common to all the variants (= `v2`) |
 | `kernel/config/v2.fragment`, `v1a.fragment`, `v1b.fragment` | per-variant changes, applied after `camera.fragment` |
-| `kernel/config/v2m.fragment` | r35gb, r37gb: mac80211 and the ciphers it selects built in, the SPI NOR ids of patch 0024; applied after `v2.fragment` |
+| `kernel/config/v2m.fragment` | r35gb, r37gb: mac80211 and the ciphers it selects built in, the SPI NOR ids of patch 0002; applied after `v2.fragment` |
 | `kernel/config/<variant>.modules` (`v2m`: `v2.modules`) | modules to put in `out/<variant>/<model>/modules/`: name on the camera, built `.ko` and, optionally, the models the line applies to (the first matching line wins) |
 | `kernel/config/debug.fragment` | additions for `debug` builds |
 | `kernel/config/ipv6.fragment` | additions for `ipv6` builds (`CONFIG_IPV6=m`) |
-| `kernel/patches/0001-...` | MMC request watchdog |
-| `kernel/patches/0002-...` | SPI-NOR chip IDs used in the Yi cameras (`MTD_SPI_NOR_XM25QH256B_4K`) |
-| `kernel/patches/0003-...` | sunxi GPT location on sun8iw19 (0x5c000 on 8 MB flashes, 0x7c000 on 16/32 MB) |
-| `kernel/patches/0004-...` | audio codec changes: ADC settle delay ("wait adc hw ready"), `DACDRC`/`ADCDRC`/`DACHPF`/`ADCHPF` controls |
-| `kernel/patches/0005-...` | RTC `settime` sequence |
-| `kernel/patches/0006-...` | build rules for `sp2305_mipi`, `sensor_power` and `rtl8188fu` (sources present but not built) |
-| `kernel/patches/0007-...`, `0008-...`, `0009-...` | `sc2232_mipi`/`sp2305_mipi`, `sunxi_gpadc` and `sunxi_gmac` |
-| `kernel/patches/0010-...` | `gc2053_mipi_y291ga.ko`: the gc2053 driver as the `cam_sensor.ko` of the y291ga (1936x1096 window, wdr 2, mirror/flip controls) |
-| `kernel/patches/0011-...` | `pid_list.ko` (`/dev/pid_list`: tells whether a process with a given name is running) |
-| `kernel/patches/0012-...` | `ssp_ms41909.ko` (`/dev/ssp`: pan/tilt stepper motors) |
-| `kernel/patches/0013-...` | `cpld_periph.ko` (`/dev/cpld_periph`: LEDs, IR-cut filter, IR LED, speaker, Wi-Fi power, reset button): `cpld_periph.ko` for the y291ga, `cpld_periph_y21ga.ko` for the y21ga and y211ga (white LED on another GPIO) |
-| `kernel/patches/0014-...` | `sp2305_mipi_y211ga.ko`: the sp2305 driver as the `cam_sensor.ko` of the y211ga (frame length extended with the exposure, black level from gain/sensor tables, 1971x2029 timing, gain up to 23x) |
-| `kernel/patches/0015-...` | with `ipv6` (`CONFIG_IPV6=m`): `exthdrs_core`, `ip6_checksum` and `ip6_icmp` built into the kernel as in mainline (the vendor tree puts them in `ipv6.ko` and the kernel does not link); no change without IPv6 |
-| `kernel/patches/0016-...` | `gc2053_mipi_h30ga.ko`: the gc2053 driver as the `cam_sensor.ko` of the h30ga (the y291ga build without the frame length update, 1125 lines, no WDR) |
-| `kernel/patches/0017-...` | `ssp_ms41909_h30ga.ko`: the pan/tilt motor driver of the h30ga (pan always on the AB motor, ranges 4100 x 1250 steps); `hw` parameter mode 0664 |
-| `kernel/patches/0018-...` | `ssp_ms41909_h52ga.ko`: the older pan/tilt motor driver of the h52ga and h51ga (run time in ms, speeds from the step ratio, speed 10 set by ioctl 5) |
-| `kernel/patches/0019-...` | `cpld_periph_h52ga.ko`, `cpld_periph_h51ga.ko`: the older peripheral drivers of the h52ga and h51ga (white LED on GPIO 255; the h51ga one without the white LED level) |
-| `kernel/patches/0020-...` | One module name per camera where a camera has the same code as another: `gc2053_mipi_h51ga.ko`, `gc2053_mipi_h52ga.ko`, `ssp_ms41909_h51ga.ko`, `cpld_periph_h30ga.ko`, `cpld_periph_y211ga.ko` |
-| `kernel/patches/0021-...` | The h60ga modules: `sc3335_mipi_h60ga.ko` (new driver for its SmartSens SC3335 sensor, 2304x1296 at 20 fps), `ssp_ms41909_h60ga.ko` (the h52ga motor driver with the end of the run checked before each step), `cpld_periph_h60ga.ko` (ioctl 48 reads GPIO 166) |
-| `kernel/patches/0022-...` | The r30gb modules: `sc2231_mipi_r30gb.ko` (new driver for its SmartSens SC2231 sensor, 1920x1080 at 20 fps), `ssp_ms41909_r30gb.ko` (the h52ga motor driver with the hw[8] motor choice and the y21ga ranges), `cpld_periph_r30gb.ko` (h51ga version with active-high LEDs, Wi-Fi enable on GPIO 197) |
-| `kernel/patches/0023-...` | The r35gb modules: `gc2053_mipi_r35gb.ko` and `ssp_ms41909_r35gb.ko` (the y291ga code), `cpld_periph_r35gb.ko` (y21ga version with the LEDs and GPIOs of the r30gb) |
-| `kernel/patches/0024-...` | SPI NOR ids of the r35gb/r37gb (nm25q64, xm25qh64c_fy, XT25F64F, JY25VQ64), behind `CONFIG_MTD_SPI_NOR_YI_V2M_IDS` (set by `v2m.fragment` only) |
-| `kernel/patches/0025-...` | The r37gb modules: `gc3003_mipi_r37gb.ko` (new GC3003 driver), `ssp_ms41909_r37gb.ko` (the y291ga code), `cpld_periph_r37gb.ko` (the r35gb version with ioctl 48 on GPIO 166) |
-| `kernel/patches/0026-...` | The r40ga modules: `f37_mipi_r40ga.ko` (new SOI F37 driver), `ssp_ms41909_r40ga.ko` (the y291ga code with a 1250-step tilt range and the 2:1 ratio by default), `cpld_periph_r40ga.ko` (y21ga version with active-high LEDs on GPIO 255, Wi-Fi enable on GPIO 195, white LED on GPIO 237) |
-| `kernel/patches/0027-...` | The y211ba modules, with the code of others under their own names: `sp2305_mipi_y211ba.ko` (the y211ga sensor driver), `ssp_ms41909_y211ba.ko` (the y291ga code), `cpld_periph_y211ba.ko` (the y21ga version with the y211ba build date) |
-| `kernel/patches/0028-...` | The y213ga modules, as for the y211ba: `sp2305_mipi_y213ga.ko` (the y211ga sensor driver), `ssp_ms41909_y213ga.ko` (the y291ga code), `cpld_periph_y213ga.ko` (the y21ga version with the y213ga build date) |
-| `kernel/patches/0029-...` | The y28ga, y29ga and y623 modules: `sp2305_mipi_y28ga.ko` (the y21ga sensor driver), `sp2305_mipi_y29ga.ko` (the y211ga one), `gc3003_mipi_y623.ko` (the r37gb GC3003 driver, debug line numbers of the y623), `ssp_ms41909_y28ga.ko` (the r30gb code), `ssp_ms41909_y29ga.ko` (the y291ga code), `cpld_periph_y28ga.ko` (h52ga version with ioctl 48 and the y21ga IR-cut direction), `cpld_periph_y29ga.ko` (y21ga version), `cpld_periph_y623.ko` (y21ga version with ioctl 48). The y623 has no `ssp_ms41909.ko` |
-| `kernel/patches/0030-...` | The base versions under a name per camera too, the same code: `cpld_periph_y291ga.ko`, `ssp_ms41909_y21ga/_y211ga/_y291ga.ko`, `sp2305_mipi_y21ga.ko`; for the v1 cameras `gc2053_mipi_`, `sc2232_mipi_`, `sp2305_mipi_` + `y20ga`, `y25ga`, `y30qa`, `y501gc` |
-| `kernel/patches/0031-...` | `sun8i_npu_bsp.ko` (`/dev/npu`): driver of the V831 NPU (NNA, NVDLA nv_small), a port to the 4.9 kernel of the mainline driver of k0tletki/y623-mainline. Used by `avd` of the firmware for the person/animal/vehicle detection: it loads it from `yi-hack/lib/modules/npu`. Listed in `v2.modules` only |
+| `kernel/patches/0001-...` | kernel fixes: MMC request watchdog; sunxi GPT location on sun8iw19 (0x5c000 on 8 MB flashes, 0x7c000 on 16/32 MB); audio codec: ADC settle delay ("wait adc hw ready"), `DACDRC`/`ADCDRC`/`DACHPF`/`ADCHPF` controls; RTC `settime` sequence; `sunxi_gpadc` without the periodic scan; `sunxi_gmac` MAC address without the chip id |
+| `kernel/patches/0002-...` | SPI-NOR chip IDs used in the Yi cameras (`MTD_SPI_NOR_XM25QH256B_4K`); those of the r35gb/r37gb (nm25q64, xm25qh64c_fy, XT25F64F, JY25VQ64) behind `CONFIG_MTD_SPI_NOR_YI_V2M_IDS` (set by `v2m.fragment` only) |
+| `kernel/patches/0003-...` | build rules for `sp2305_mipi`, `sensor_power` and `rtl8188fu` (sources present but not built) |
+| `kernel/patches/0004-...` | sensor drivers, one module per camera (`<driver>_<model>.ko`, also where two cameras have the same code): `sc2232_mipi`/`sp2305_mipi` changes; `gc2053_mipi` y291ga (1936x1096 window, wdr 2, mirror/flip) and h30ga (no frame length update, 1125 lines, no WDR) versions, also used by h51ga, h52ga, r35gb; `sp2305_mipi` y211ga version (frame length extended with the exposure, black level tables, 1971x2029 timing, gain up to 23x), also used by y211ba, y213ga, y29ga; new drivers `sc3335_mipi` (h60ga, 2304x1296 at 20 fps), `sc2231_mipi` (r30gb, 1920x1080 at 20 fps), `gc3003_mipi` (r37gb, y623), `f37_mipi` (r40ga) |
+| `kernel/patches/0005-...` | `ssp_ms41909` (`/dev/ssp`: pan/tilt stepper motors), one module per camera: the y21ga/y211ga/y291ga version (also y211ba, y213ga, y29ga, r35gb, r37gb; r40ga with a 1250-step tilt range and the 2:1 ratio by default), h30ga (pan always on the AB motor, ranges 4100 x 1250 steps), h52ga/h51ga (older version: run time in ms, speeds from the step ratio), h60ga (h52ga with the end of the run checked before each step), r30gb/y28ga (h52ga with the hw[8] motor choice and the y21ga ranges). The y623 has none |
+| `kernel/patches/0006-...` | `cpld_periph` (`/dev/cpld_periph`: LEDs, IR-cut filter, IR LED, speaker, Wi-Fi power, reset button), one module per camera: y291ga version; y21ga version (white LED on another GPIO, also y211ga, y211ba, y213ga, y29ga); h52ga/h51ga older versions; y28ga (h52ga with ioctl 48 and the y21ga IR-cut direction); h60ga (ioctl 48 reads GPIO 166); r30gb (h51ga with active-high LEDs, Wi-Fi enable on GPIO 197); r35gb (y21ga with the r30gb GPIOs); r37gb (r35gb with ioctl 48); r40ga (active-high LEDs on GPIO 255, Wi-Fi enable on GPIO 195, white LED on GPIO 237); y623 (y21ga with ioctl 48) |
+| `kernel/patches/0007-...` | `pid_list.ko` (`/dev/pid_list`: tells whether a process with a given name is running) |
+| `kernel/patches/0008-...` | with `ipv6` (`CONFIG_IPV6=m`): `exthdrs_core`, `ip6_checksum` and `ip6_icmp` built into the kernel as in mainline (the vendor tree puts them in `ipv6.ko` and the kernel does not link); no change without IPv6 |
+| `kernel/patches/0009-...` | `sun8i_npu_bsp.ko` (`/dev/npu`): driver of the V831 NPU (NNA, NVDLA nv_small), a port to the 4.9 kernel of the mainline driver of k0tletki/y623-mainline. Used by `avd` of the firmware for the person/animal/vehicle detection: it loads it from `yi-hack/lib/modules/npu`. Listed in `v2.modules` and `v1a.modules` |
 | `kernel/config/<variant>.config` | resulting `.config` (regenerated by `build.sh <model> config`/`all`) |
 
 Sources: [lindenis-v833-lichee-linux-4.9](https://github.com/lindenis-org/lindenis-v833-lichee-linux-4.9). Toolchain: OpenWrt/Linaro GCC 6.4.1 from [lindenis-v833-prebuilt](https://github.com/lindenis-org/lindenis-v833-prebuilt).

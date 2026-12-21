@@ -1,15 +1,17 @@
 pid_list: /dev/pid_list, tells whether a process with a given name is running
 
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index a6019f6..1a2c4a3 100644
 --- a/drivers/misc/Makefile
 +++ b/drivers/misc/Makefile
-@@ -78,3 +78,4 @@
- 
- obj-$(CONFIG_SUNXI_RFKILL)      += sunxi-rf/
- obj-y				+= leds/
+@@ -111,3 +111,4 @@ obj-m				+= cpld_periph_y28ga.o
+ obj-m				+= cpld_periph_y291ga.o
+ obj-m				+= cpld_periph_y29ga.o
+ obj-m				+= cpld_periph_y623.o
 +obj-m				+= pid_list.o
 diff --git a/drivers/misc/pid_list.c b/drivers/misc/pid_list.c
 new file mode 100644
-index 000000000..2b95e40c2
+index 0000000..2b95e40
 --- /dev/null
 +++ b/drivers/misc/pid_list.c
 @@ -0,0 +1,102 @@

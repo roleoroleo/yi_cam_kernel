@@ -4,5 +4,5 @@ CONFIG_MAC80211=y
 CONFIG_CRYPTO_SHA256=y
 # selected by the mac80211 ciphers (CCM, GCM): built in instead of a module
 CONFIG_CRYPTO_MANAGER=y
-# SPI NOR ids of the r35gb/r37gb stock kernels (patch 0024)
+# SPI NOR ids of the r35gb/r37gb stock kernels (patch 0002)
 CONFIG_MTD_SPI_NOR_YI_V2M_IDS=y

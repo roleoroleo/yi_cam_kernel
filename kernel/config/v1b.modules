@@ -1,8 +1,8 @@
 # Stock modules rebuilt for v1b (y501gc): <name on the camera> [<built .ko>]
-# Wi-Fi (8188fu) built in the kernel tree (patch 0006)
-# Not rebuildable (no source): cpld_periph (other version than patch 0013)
-# pid_list built from patch 0011
-# Sensors: gc2053_mipi, sc2232_mipi, sp2305_mipi built under a name per camera (patch 0030), the same code
+# Wi-Fi (8188fu) built in the kernel tree (patch 0003)
+# Not rebuildable (no source): cpld_periph (other version than patch 0006)
+# pid_list built from patch 0007
+# Sensors: gc2053_mipi, sc2232_mipi, sp2305_mipi built under a name per camera (patch 0004), the same code
 8188fu.ko
 evdev.ko
 gc2053_mipi.ko gc2053_mipi_y501gc.ko y501gc

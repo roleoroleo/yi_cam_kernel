@@ -1,30 +1,12 @@
 # Stock modules rebuilt for v2 (h30ga, h51ga, h52ga, h60ga, r30gb, r40ga, y21ga, y211ba, y211ga, y213ga, y28ga, y29ga, y291ga, y623) and v2m (r35gb, r37gb): <name on the camera> [<built .ko>]
 # A line with models after the built .ko applies only to them (first match wins)
-# Wi-Fi (8189fs, atbm603x_wifi_usb) built by scripts/wifi.sh; 8188fu (r30gb, r40ga) built in the kernel tree (patch 0006)
-# Built from the patches: pid_list (0011); ssp_ms41909 (0012) of the y21ga/y211ga/y291ga, ssp_ms41909_h30ga (0017)
-# of the h30ga, ssp_ms41909_h52ga (0018) of the h51ga/h52ga; cpld_periph (0013): cpld_periph.ko for the y291ga,
-# cpld_periph_y21ga.ko for the y21ga (white LED on another GPIO); cpld_periph_h52ga and cpld_periph_h51ga
-# (0019): older versions of the h52ga and h51ga
-# Patch 0020: one module name per camera where a camera has the same code as another one
-# (cpld_periph_y211ga, cpld_periph_h30ga, ssp_ms41909_h51ga, gc2053_mipi_h51ga, gc2053_mipi_h52ga)
-# Patch 0021: the h60ga modules (sc3335_mipi_h60ga sensor, ssp_ms41909_h60ga, cpld_periph_h60ga)
-# Patch 0022: the r30gb modules (sc2231_mipi_r30gb sensor, ssp_ms41909_r30gb, cpld_periph_r30gb)
-# Patch 0023: the r35gb modules (gc2053_mipi_r35gb, ssp_ms41909_r35gb: the y291ga code; cpld_periph_r35gb)
-# Patch 0025: the r37gb modules (gc3003_mipi_r37gb, new driver; ssp_ms41909_r37gb: the y291ga code; cpld_periph_r37gb)
-# Patch 0026: the r40ga modules (f37_mipi_r40ga, new driver; ssp_ms41909_r40ga; cpld_periph_r40ga)
-# Patch 0027: the y211ba modules (sp2305_mipi_y211ba: the y211ga code; ssp_ms41909_y211ba: the y291ga code; cpld_periph_y211ba)
-# Patch 0028: the y213ga modules (sp2305_mipi_y213ga: the y211ga code; ssp_ms41909_y213ga: the y291ga code; cpld_periph_y213ga)
-# Patch 0029: the y28ga, y29ga and y623 modules (sp2305_mipi_y28ga: the y21ga code; sp2305_mipi_y29ga: the y211ga code;
-# gc3003_mipi_y623; ssp_ms41909_y28ga: the r30gb code; ssp_ms41909_y29ga: the y291ga code; cpld_periph_y28ga/y29ga/y623).
+# Wi-Fi (8189fs, atbm603x_wifi_usb) built by scripts/wifi.sh; 8188fu (r30gb, r40ga) built in the kernel tree (patch 0003)
+# Built from the patches, one module per camera: sensors (0004), ssp_ms41909 (0005), cpld_periph (0006); pid_list (0007)
+# A camera with the same code as another one still has its own module name (e.g. sp2305_mipi_y211ba: the y211ga code)
 # The y623 has no ssp_ms41909 (fixed lens)
-# Patch 0030: the base versions under a name per camera too (cpld_periph_y291ga, ssp_ms41909_y21ga/y211ga/y291ga,
-# sp2305_mipi_y21ga): the same code as cpld_periph.ko, ssp_ms41909.ko and sp2305_mipi.ko
 # The Wi-Fi module of the r35gb and r37gb, ssv6155.ko, has no public source: the stock one is used (v2m kernel)
 # The 4G modem modules of the h30ga (usbnet, cdc_ether, rndis_host, usbserial, usb_wwan, option, cdc-acm) are not built
-# cam_sensor: gc2053_mipi_y291ga (patch 0010) on the y291ga, sp2305_mipi (patches 0006/0007) on the y21ga,
-# sp2305_mipi_y211ga (patch 0014: frame length, black level tables) on the y211ga, gc2053_mipi_h30ga (patch 0016)
-# on the h30ga, the same code as gc2053_mipi_h51ga and gc2053_mipi_h52ga (patch 0020)
-# Patch 0031: sun8i_npu_bsp (/dev/npu, the NPU): for avd, which loads it from yi-hack/lib/npu
+# Patch 0009: sun8i_npu_bsp (/dev/npu, the NPU): for avd, which loads it from yi-hack/lib/npu
 cam_sensor.ko gc2053_mipi_y291ga.ko y291ga
 cam_sensor.ko sp2305_mipi_y21ga.ko y21ga
 cam_sensor.ko sp2305_mipi_y211ga.ko y211ga

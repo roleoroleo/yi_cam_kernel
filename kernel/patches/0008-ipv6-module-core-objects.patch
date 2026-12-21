@@ -1,9 +1,10 @@
 ipv6: exthdrs_core, ip6_checksum and ip6_icmp built into the kernel when IPv6 is a module (as in mainline), else the kernel does not link
 
 diff --git a/net/ipv6/Makefile b/net/ipv6/Makefile
+index fc428ed..0f504f9 100644
 --- a/net/ipv6/Makefile
 +++ b/net/ipv6/Makefile
-@@ -27,6 +27,13 @@
+@@ -27,6 +27,13 @@ ipv6-$(CONFIG_NETLABEL) += calipso.o
  
  ipv6-objs += $(ipv6-y)
  

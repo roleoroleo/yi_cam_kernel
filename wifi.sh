@@ -9,7 +9,7 @@
 #   atbm603x_wifi_usb.ko (v2)       openipc/atbm_60xx with firmware_usb.h of this folder: the
 #       firmware of the stock module of the y291ga (Mar 12 2021, the newest: also for the
 #       y211ga, whose stock driver and firmware are older)
-#   8188fu.ko (v1b) is in the kernel tree (patch 0006): nothing to do here.
+#   8188fu.ko (v1b) is in the kernel tree (patch 0003): nothing to do here.
 #   experimental/ssv6155.ko + ssv6x5x-sw.bin (v2m, not tried on a camera): fack188/ssv6x5x, the
 #       public iComm ssv6x5x driver SMAC 1807 (2018; the stock r35gb module is SMAC 19Q3 of 2021 with
 #       the firmware built in): Allwinner glue, the module parameters of the stock module, firmware

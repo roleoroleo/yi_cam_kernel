@@ -6,7 +6,7 @@ in the sunxi-vin Makefile) and rtl8188fu (Wi-Fi Kconfig and Makefile
 not referenced by drivers/net/wireless).
 
 diff --git a/drivers/media/platform/sunxi-vin/Makefile b/drivers/media/platform/sunxi-vin/Makefile
-index 8f5142ee3..015fa9be7 100644
+index 8f5142e..015fa9b 100644
 --- a/drivers/media/platform/sunxi-vin/Makefile
 +++ b/drivers/media/platform/sunxi-vin/Makefile
 @@ -1,5 +1,6 @@
@@ -17,7 +17,7 @@ index 8f5142ee3..015fa9be7 100644
  vin_io-$(CONFIG_CSI_CCI)				:= vin-cci/csi_cci_reg.o
  vin_io-$(CONFIG_CSI_CCI)				+= vin-cci/bsp_cci.o
 diff --git a/drivers/media/platform/sunxi-vin/modules/sensor/Makefile b/drivers/media/platform/sunxi-vin/modules/sensor/Makefile
-index c0ff3e1b2..8bb8fb628 100644
+index c0ff3e1..8bb8fb6 100644
 --- a/drivers/media/platform/sunxi-vin/modules/sensor/Makefile
 +++ b/drivers/media/platform/sunxi-vin/modules/sensor/Makefile
 @@ -26,5 +26,6 @@ obj-m			+= imx386_mipi.o
@@ -28,7 +28,7 @@ index c0ff3e1b2..8bb8fb628 100644
  obj-m			+= sc031gs_mipi.o
  obj-m			+= bt656_bt1120_test.o
 diff --git a/drivers/net/wireless/Kconfig b/drivers/net/wireless/Kconfig
-index be055d869..0e9242998 100644
+index be055d8..0e92429 100644
 --- a/drivers/net/wireless/Kconfig
 +++ b/drivers/net/wireless/Kconfig
 @@ -106,6 +106,7 @@ config USB_NET_RNDIS_WLAN
@@ -40,7 +40,7 @@ index be055d869..0e9242998 100644
  source "drivers/net/wireless/rtl8723ds/Kconfig"
  source "drivers/net/wireless/rtl8723bs_vq0/Kconfig"
 diff --git a/drivers/net/wireless/Makefile b/drivers/net/wireless/Makefile
-index 115164cff..c90c39377 100644
+index 115164c..c90c393 100644
 --- a/drivers/net/wireless/Makefile
 +++ b/drivers/net/wireless/Makefile
 @@ -20,6 +20,7 @@ obj-$(CONFIG_WLAN_VENDOR_ZYDAS) += zydas/
@@ -52,7 +52,7 @@ index 115164cff..c90c39377 100644
  obj-$(CONFIG_RTL8723DS) 	+= rtl8723ds/
  obj-$(CONFIG_RTL8723BS_VQ0) += rtl8723bs_vq0/
 diff --git a/drivers/net/wireless/rtl8188fu/Makefile b/drivers/net/wireless/rtl8188fu/Makefile
-index 89d6aff44..0c9656879 100644
+index 89d6aff..0c96568 100644
 --- a/drivers/net/wireless/rtl8188fu/Makefile
 +++ b/drivers/net/wireless/rtl8188fu/Makefile
 @@ -75,9 +75,9 @@ CONFIG_RTW_GRO = y

@@ -1,0 +1,1113 @@
+kernel fixes: MMC, GPT, audio codec, RTC, GPADC, GMAC
+
+- sunxi-mmc: request timeout watchdog.
+- sunxipart: GPT offset (sun8iw19, 8/16/32 MB SPI NOR).
+- sun8iw19-codec: DAP controls and ADC settle delay:
+  - capture DAPM event: after EN_AD, print "-----> wait adc hw ready" and
+    wait 40 ms more before capturing;
+  - new ALSA controls "DACDRC", "ADCDRC", "DACHPF", "ADCHPF" (enum Off/On),
+    (audio_codec_elem_{dac,adc}_{drc,hpf}_en). They switch DDAP_DRC_EN
+    (via dacdrc_enable), ADC_DRC0_EN, DDAP_HPF_EN, ADC_HPF0_EN;
+  - sunxi_codec_init(): set DDAP_EN / ADC_DAP0_EN once when a DAC / ADC
+    block is configured in the device tree, always load the DRC/HPF
+    coefficients (same 82 register writes as before), then enable the
+    blocks selected by adcdrc_cfg/adchpf_cfg/dacdrc_cfg/dachpf_cfg;
+  - startup()/shutdown() no longer switch the DRC/HPF blocks (and the
+    dac/adc_dap_enable counters are gone): the state set by init or by
+    the controls is kept across open/close;
+  - suspend()/resume(): save reg_labels[] with regmap_read() and write
+    them back after sunxi_codec_init() on resume.
+- rtc-sunxi: settime sequence.
+- sunxi_gpadc: no USE_DATA_SCAN (no periodic scan work, no data1 attribute).
+- sunxi-gmac: MAC address hash without chip id.
+
+diff --git a/drivers/input/sensor/sunxi_gpadc.c b/drivers/input/sensor/sunxi_gpadc.c
+index 47c510d..2c1a96c 100644
+--- a/drivers/input/sensor/sunxi_gpadc.c
++++ b/drivers/input/sensor/sunxi_gpadc.c
+@@ -39,6 +39,8 @@ do {								\
+ 		printk(fmt, ##__VA_ARGS__);	\
+ } while (0)
+ 
++/* last channel 0 data, read by the interrupt, shown by /sys/class/gpadc/vol */
++static u32 gpadc_ch0_data;
+ static struct sunxi_gpadc *sunxi_gpadc;
+ static struct status_reg  status_para;
+ static struct vol_reg     vol_para;
+@@ -372,7 +374,8 @@ static u32 sunxi_gpadc_cmp_deselect(void __iomem *reg_base,
+ {
+ 	u32 reg_val;
+ 
+-	reg_val = readl(reg_base + GP_CS_EN_REG);
++	/* GP_CTRL_REG as in the stock module (cmp_select uses GP_CS_EN_REG) */
++	reg_val = readl(reg_base + GP_CTRL_REG);
+ 	switch (id) {
+ 	case GP_CH_0:
+ 		reg_val &= ~GP_CH0_CMP_EN;
+@@ -403,7 +406,7 @@ static u32 sunxi_gpadc_cmp_deselect(void __iomem *reg_base,
+ 		pr_err("%s, invalid value!", __func__);
+ 		return -EINVAL;
+ 	}
+-	writel(reg_val, reg_base + GP_CS_EN_REG);
++	writel(reg_val, reg_base + GP_CTRL_REG);
+ 
+ 	return 0;
+ }
+@@ -641,7 +644,7 @@ static u32 sunxi_gpadc_channel_id(enum gp_channel_id id)
+ 
+ 	return channel_id;
+ }
+-/*
++
+ static u32 sunxi_enable_irq_ch_select(void __iomem *reg_base,
+ 		enum gp_channel_id id)
+ {
+@@ -721,7 +724,7 @@ static u32 sunxi_disable_irq_ch_select(void __iomem *reg_base,
+ 
+ 	return 0;
+ }
+-*/
++
+ static u32 sunxi_ch_lowirq_status(void __iomem *reg_base)
+ {
+ 	return readl(reg_base + GP_DATAL_INTS_REG);
+@@ -998,11 +1001,9 @@ static int sunxi_gpadc_setup(struct platform_device *pdev,
+ 		return -EBUSY;
+ 	}
+ 
+-	if (of_property_read_u32(np, "channel_select",
+-				&gpadc_config->channel_select)) {
++	if (of_property_read_u32(np, "channel_select", &val))
+ 		pr_err("%s: get channel set select failed\n", __func__);
+-		gpadc_config->channel_select = 0;
+-	}
++	gpadc_config->channel_select = val;
+ 
+ 	if (of_property_read_u32(np, "channel_data_select",
+ 				&gpadc_config->channel_data_select)) {
+@@ -1020,7 +1021,7 @@ static int sunxi_gpadc_setup(struct platform_device *pdev,
+ 				&gpadc_config->channel_cld_select)) {
+ 		pr_err("%s: get channel compare low data select failed\n",
+ 				__func__);
+-		gpadc_config->channel_cld_select = 0;
++		gpadc_config->channel_select = 0;	/* as in the stock module */
+ 	}
+ 
+ 	if (of_property_read_u32(np, "channel_chd_select",
+@@ -1030,12 +1031,14 @@ static int sunxi_gpadc_setup(struct platform_device *pdev,
+ 		gpadc_config->channel_chd_select = 0;
+ 	}
+ 
++#ifdef USE_DATA_SCAN
+ 	if (of_property_read_u32(np, "channel_scan_data",
+ 				&gpadc_config->channel_scan_data)) {
+ 		pr_err("%s: get channel scan data failed\n",
+ 				__func__);
+ 		gpadc_config->channel_scan_data = 0;
+ 	}
++#endif
+ 
+ 	for (i = 0; i < sunxi_gpadc->channel_num; i++) {
+ 		sprintf(name, "channel%d_compare_lowdata", i);
+@@ -1066,23 +1069,21 @@ static int sunxi_gpadc_hw_init(struct sunxi_gpadc *sunxi_gpadc)
+ 	for (i = 0; i < sunxi_gpadc->channel_num; i++) {
+ 		if (gpadc_config->channel_select & sunxi_gpadc_channel_id(i)) {
+ 			sunxi_gpadc_ch_select(sunxi_gpadc->reg_base, i);
+-//			if (gpadc_config->channel_data_select & sunxi_gpadc_channel_id(i))
+-//				sunxi_enable_irq_ch_select(sunxi_gpadc->reg_base, i);
+-//			if (gpadc_config->channel_compare_select & sunxi_gpadc_channel_id(i)) {
+-//				sunxi_gpadc_cmp_select(sunxi_gpadc->reg_base, i);
++			if (gpadc_config->channel_data_select & sunxi_gpadc_channel_id(i))
++				sunxi_enable_irq_ch_select(sunxi_gpadc->reg_base, i);
++			if (gpadc_config->channel_compare_select & sunxi_gpadc_channel_id(i)) {
++				sunxi_gpadc_cmp_select(sunxi_gpadc->reg_base, i);
+ 				if (gpadc_config->channel_cld_select & sunxi_gpadc_channel_id(i)) {
+-					sunxi_gpadc_cmp_select(sunxi_gpadc->reg_base, i);
+ 					sunxi_enable_lowirq_ch_select(sunxi_gpadc->reg_base, i);
+ 					sunxi_gpadc_ch_cmp_low(sunxi_gpadc->reg_base, i,
+ 							gpadc_config->channel_compare_lowdata[i]);
+ 				}
+ 				if (gpadc_config->channel_chd_select & sunxi_gpadc_channel_id(i)) {
+-					sunxi_gpadc_cmp_select(sunxi_gpadc->reg_base, i);
+ 					sunxi_enable_higirq_ch_select(sunxi_gpadc->reg_base, i);
+ 					sunxi_gpadc_ch_cmp_hig(sunxi_gpadc->reg_base, i,
+ 							gpadc_config->channel_compare_higdata[i]);
+ 				}
+-//			}
++			}
+ 		}
+ 	}
+ 	sunxi_gpadc_calibration_enable(sunxi_gpadc->reg_base);
+@@ -1100,19 +1101,15 @@ static int sunxi_gpadc_hw_exit(struct sunxi_gpadc *sunxi_gpadc)
+ 	for (i = 0; i < sunxi_gpadc->channel_num; i++) {
+ 		if (gpadc_config->channel_select & sunxi_gpadc_channel_id(i)) {
+ 			sunxi_gpadc_ch_deselect(sunxi_gpadc->reg_base, i);
+-//			if (gpadc_config->channel_data_select & sunxi_gpadc_channel_id(i))
+-//				sunxi_disable_irq_ch_select(sunxi_gpadc->reg_base, i);
+-//			if (gpadc_config->channel_compare_select & sunxi_gpadc_channel_id(i)) {
+-//				sunxi_gpadc_cmp_deselect(sunxi_gpadc->reg_base, i);
++			if (gpadc_config->channel_data_select & sunxi_gpadc_channel_id(i))
++				sunxi_disable_irq_ch_select(sunxi_gpadc->reg_base, i);
++			if (gpadc_config->channel_compare_select & sunxi_gpadc_channel_id(i)) {
++				sunxi_gpadc_cmp_deselect(sunxi_gpadc->reg_base, i);
+ 				if (gpadc_config->channel_cld_select & sunxi_gpadc_channel_id(i))
+ 					sunxi_disable_lowirq_ch_select(sunxi_gpadc->reg_base, i);
+ 				if (gpadc_config->channel_chd_select & sunxi_gpadc_channel_id(i))
+ 					sunxi_disable_higirq_ch_select(sunxi_gpadc->reg_base, i);
+-				if ((gpadc_config->channel_chd_select |
+-					gpadc_config->channel_cld_select) & sunxi_gpadc_channel_id(i))
+-					sunxi_gpadc_cmp_deselect(sunxi_gpadc->reg_base, i);
+-//					sunxi_disable_irq_ch_select(sunxi_gpadc->reg_base, i);
+-//			}
++			}
+ 		}
+ 	}
+ 	sunxi_gpadc_enable(sunxi_gpadc->reg_base, false);
+@@ -1214,6 +1211,7 @@ static irqreturn_t sunxi_gpadc_interrupt(int irqno, void *dev_id)
+ 
+ 	if (irq_data_set & GP_CH0_DATA) {
+ 		data = sunxi_gpadc_read_data(sunxi_gpadc->reg_base, GP_CH_0);
++		gpadc_ch0_data = data;
+ 	}
+ 
+ 	if (irq_low_set & GP_CH0_LOW & irq_low_en) {
+@@ -1540,8 +1538,7 @@ err:
+ static ssize_t
+ vol_show(struct class *class, struct class_attribute *attr, char *buf)
+ {
+-	__vol_regs_ex(sunxi_gpadc);
+-	return 0;
++	return sprintf(buf, "%d\n", gpadc_ch0_data);
+ }
+ 
+ static ssize_t
+@@ -1637,21 +1634,11 @@ err:
+ 	return -EINVAL;
+ }
+ 
+-static ssize_t
+-data1_show(struct class *class, struct class_attribute *attr, char *buf)
+-{
+-	unsigned int data;
+-	data = sunxi_gpadc_read_data(sunxi_gpadc->reg_base, 1);
+-
+-	return sprintf(buf, "%d\n", data);
+-}
+-
+ static struct class_attribute gpadc_class_attrs[] = {
+ 	__ATTR(status, 0644, status_show, status_store),
+ 	__ATTR(vol,    0644, vol_show,    vol_store),
+ 	__ATTR(sr,     0644, sr_show,     sr_store),
+ 	__ATTR(filter, 0644, filter_show, filter_store),
+-	__ATTR(data1,   0444, data1_show,   NULL),
+ 	__ATTR_NULL,
+ };
+ 
+@@ -1730,6 +1717,7 @@ int sunxi_gpadc_probe(struct platform_device *pdev)
+ 		return -1;
+ 	}
+ 
++	pr_info("%s success\n", __func__);
+ 	return 0;
+ 
+ fail3:
+@@ -1748,7 +1736,9 @@ int sunxi_gpadc_remove(struct platform_device *pdev)
+ {
+ 	struct sunxi_gpadc *sunxi_gpadc = platform_get_drvdata(pdev);
+ 
++#ifdef USE_DATA_SCAN
+ 	cancel_delayed_work_sync(&sunxi_gpadc->gpadc_work);
++#endif
+ 
+ 	sunxi_gpadc_hw_exit(sunxi_gpadc);
+ 	free_irq(sunxi_gpadc->irq_num, sunxi_gpadc);
+diff --git a/drivers/input/sensor/sunxi_gpadc.h b/drivers/input/sensor/sunxi_gpadc.h
+index 664c0b5..01f6068 100644
+--- a/drivers/input/sensor/sunxi_gpadc.h
++++ b/drivers/input/sensor/sunxi_gpadc.h
+@@ -234,7 +234,7 @@
+ #define SAMPLING_FREQUENCY		10
+ 
+ #ifdef CONFIG_ARCH_SUN8IW19
+-#define USE_DATA_SCAN
++/* #define USE_DATA_SCAN: not in the stock module */
+ #endif
+ 
+ enum {
+@@ -289,8 +289,10 @@ struct sunxi_gpadc {
+ 	u8 compare_later;
+ 	u8 key_code;
+ 	u32 key_val;
++#ifdef USE_DATA_SCAN
+ 	struct delayed_work gpadc_work;
+ 	unsigned int interval;
++#endif
+ };
+ 
+ struct status_reg {
+diff --git a/drivers/mmc/host/sunxi-mmc.c b/drivers/mmc/host/sunxi-mmc.c
+index 78f0da7..7ed0dd4 100644
+--- a/drivers/mmc/host/sunxi-mmc.c
++++ b/drivers/mmc/host/sunxi-mmc.c
+@@ -575,6 +575,17 @@ out:
+ 		|| host->mrq_retry) ? SUNXI_FINAL_BHALF : SUNXI_FINAL_END;
+ }
+ 
++/* complete a request, stopping the request timeout watchdog first */
++static void sunxi_mmc_request_done(struct mmc_host *mmc,
++				   struct mmc_request *mrq)
++{
++	struct sunxi_mmc_host *host = mmc_priv(mmc);
++
++	if (host->ctl_spec_cap & SUNXI_SC_EN_TIMEOUT_DETECT)
++		cancel_delayed_work(&host->sunxi_timerout_work);
++	mmc_request_done(mmc, mrq);
++}
++
+ static irqreturn_t sunxi_mmc_irq(int irq, void *dev_id)
+ {
+ 	struct sunxi_mmc_host *host = dev_id;
+@@ -641,7 +652,7 @@ out:
+ 	spin_unlock(&host->lock);
+ 
+ 	if (finalize && (final_ret == SUNXI_FINAL_END))
+-		mmc_request_done(host->mmc, mrq);
++		sunxi_mmc_request_done(host->mmc, mrq);
+ 
+ 	if (sdio_int)
+ 		mmc_signal_sdio_irq(host->mmc);
+@@ -736,9 +747,13 @@ int sunxi_check_r1_ready_may_sleep(struct sunxi_mmc_host *smc_host)
+ 	return -1;
+ }
+ 
+-static irqreturn_t sunxi_mmc_handle_bottom_half(int irq, void *dev_id)
++/*
++ * from_work: called from the request timeout watchdog itself, which must
++ * not cancel_delayed_work_sync() its own work (it would wait for itself)
++ */
++static irqreturn_t sunxi_mmc_handle_do_bottom_half(struct sunxi_mmc_host *host,
++						   bool from_work)
+ {
+-	struct sunxi_mmc_host *host = dev_id;
+ 	struct mmc_request *mrq_stop;
+ 	struct mmc_request *mrq_busy = NULL;
+ 	struct mmc_request *mrq_retry = NULL;
+@@ -773,7 +788,7 @@ static irqreturn_t sunxi_mmc_handle_bottom_half(int irq, void *dev_id)
+ 		sunxi_mmc_uperf_stat(host, mrq_busy->data, mrq_busy, true);
+ 		smp_wmb();
+ 		spin_unlock_irqrestore(&host->lock, iflags);
+-		mmc_request_done(mmc, mrq_busy);
++		sunxi_mmc_request_done(mmc, mrq_busy);
+ 		return IRQ_HANDLED;
+ 	}
+ 	dev_dbg(mmc_dev(mmc), "no request for busy\n");
+@@ -816,7 +831,7 @@ static irqreturn_t sunxi_mmc_handle_bottom_half(int irq, void *dev_id)
+ 		smp_wmb();
+ 		spin_unlock_irqrestore(&host->lock, iflags);
+ 
+-		mmc_request_done(mmc, mrq_stop);
++		sunxi_mmc_request_done(mmc, mrq_stop);
+ 		return IRQ_HANDLED;
+ 	}
+ 	dev_dbg(mmc_dev(mmc), "no request for manual stop\n");
+@@ -829,6 +844,10 @@ static irqreturn_t sunxi_mmc_handle_bottom_half(int irq, void *dev_id)
+ 		struct mmc_data *data = mrq_retry->data;
+ 		cmd = (mrq_retry->sbc && !host->sunxi_mmc_opacmd23) ? mrq_retry->sbc : mrq_retry->cmd;
+ 
++		if ((host->ctl_spec_cap & SUNXI_SC_EN_TIMEOUT_DETECT)
++		    && !from_work)
++			cancel_delayed_work_sync(&host->sunxi_timerout_work);
++
+ 		dev_info(mmc_dev(host->mmc), "*****retry:start*****\n");
+ 
+ 		/***Recover device state and stop host state machine****/
+@@ -900,6 +919,9 @@ static irqreturn_t sunxi_mmc_handle_bottom_half(int irq, void *dev_id)
+ 		host->mrq_retry = NULL;
+ 		host->wait_dma = wait_dma;
+ 		host->retry_cnt++;
++		if (host->ctl_spec_cap & SUNXI_SC_EN_TIMEOUT_DETECT)
++			queue_delayed_work(system_wq, &host->sunxi_timerout_work,
++					   SUNXI_REQ_TIMEOUT_JIFFIES);
+ 		sunxi_mmc_exe_cmd(host, cmd, cmd_val, imask);
+ 		dev_info(mmc_dev(host->mmc), "*****retry:re-send cmd*****\n");
+ /******************************************************/
+@@ -921,13 +943,14 @@ retry_giveup:
+ 		cmd->error = -ETIMEDOUT;
+ 		if (mrq_retry->sbc)
+ 			mrq_retry->cmd->error = -ETIMEDOUT;
+-		data->error = -ETIMEDOUT;
++		if (data)
++			data->error = -ETIMEDOUT;
+ 		if (mrq_retry->stop)
+ 			mrq_retry->stop->error = -ETIMEDOUT;
+ /******************************************************/
+ 		smp_wmb();
+ 		spin_unlock_irqrestore(&host->lock, iflags);
+-		mmc_request_done(host->mmc, mrq_retry);
++		sunxi_mmc_request_done(host->mmc, mrq_retry);
+ 		return IRQ_HANDLED;
+ 
+ 	}
+@@ -938,6 +961,119 @@ retry_giveup:
+ 	return IRQ_HANDLED;
+ }
+ 
++static irqreturn_t sunxi_mmc_handle_bottom_half(int irq, void *dev_id)
++{
++	return sunxi_mmc_handle_do_bottom_half(dev_id, false);
++}
++
++/*
++ * Request timeout watchdog
++ * Runs when a request has not completed SUNXI_REQ_TIMEOUT_JIFFIES after
++ * it was issued:
++ * - no interrupt pending: the request is retried through the bottom half;
++ * - write still moving data: wait up to 2 s for the card, then reset the
++ *   host and fail the request with -ETIMEDOUT;
++ * - anything else: only logged.
++ *
++ * Differences: host->mrq is cleared before a retry (so after "retry:give up"
++ * every later request failed with "request already pending").
++ * Requests without data are reset instead of retried (the retry path needs
++ * data), the scatterlist is unmapped before the request is failed or retried,
++ * and the request is completed outside the spinlock.
++ */
++static void sunxi_timerout_handle(struct work_struct *work)
++{
++	struct sunxi_mmc_host *host = container_of(to_delayed_work(work),
++						   struct sunxi_mmc_host,
++						   sunxi_timerout_work);
++	struct mmc_host *mmc = host->mmc;
++	struct mmc_request *mrq = NULL;
++	struct mmc_data *data;
++	unsigned long iflags;
++	u32 rint, idst;
++	int i, rval;
++
++	spin_lock_irqsave(&host->lock, iflags);
++	dev_err(mmc_dev(mmc), "timer timout\n");
++
++	if (!host->mrq || host->manual_stop_mrq || host->mrq_busy
++	    || host->mrq_retry) {
++		dev_err(mmc_dev(mmc), "no request running\n");
++		goto out;
++	}
++	data = host->mrq->data;
++
++	/*raw interrupts except data requests, idma tx/rx done */
++	rint = mmc_readl(host, REG_RINTR);
++	idst = mmc_readl(host, REG_IDST);
++	if (!(rint & 0xffce) && !(idst & 0x3)) {
++		if (!data)
++			goto reset;
++		dev_info(mmc_dev(mmc), "timeout retry\n");
++		mmc_writel(host, REG_IMASK, host->sdio_imask | host->dat3_imask);
++		dma_unmap_sg(mmc_dev(mmc), data->sg, data->sg_len,
++			     sunxi_mmc_get_dma_dir(data));
++		data->host_cookie = COOKIE_UNMAPPED;
++		host->mrq_retry = host->mrq;
++		host->mrq = NULL;
++		host->int_sum = 0;
++		host->wait_dma = false;
++		spin_unlock_irqrestore(&host->lock, iflags);
++		sunxi_mmc_handle_do_bottom_half(host, true);
++		return;
++	}
++
++	dev_info(mmc_dev(mmc), "transfering\n");
++	if (!data || !(data->flags & MMC_DATA_WRITE))
++		goto out;
++
++	for (i = 1; i >= 0; i--) {
++		if (mmc_readl(host, REG_BBCR) - mmc_readl(host, REG_CBCR)
++		    >= 1024) {
++			dev_err(mmc_dev(mmc), "card maybe busy too long %d\n", i);
++			spin_unlock_irqrestore(&host->lock, iflags);
++			sunxi_dump_reg(mmc);
++			msleep(1000);
++			spin_lock_irqsave(&host->lock, iflags);
++		}
++	}
++
++reset:
++	sunxi_mmc_regs_save(host);
++	spin_unlock_irqrestore(&host->lock, iflags);
++	sunxi_mmc_bus_clk_en(host, 0);
++	sunxi_mmc_bus_clk_en(host, 1);
++	sunxi_mmc_regs_restore(host);
++	rval = host->sunxi_mmc_oclk_en(host, 1);
++	dev_err(mmc_dev(mmc), "\t\t\ttoo busy:re update clk\n");
++	if (rval)
++		dev_err(mmc_dev(mmc), "retry:update clk failed %s %d\n",
++			__func__, __LINE__);
++	dev_err(mmc_dev(mmc), "\t\t\ttoo busy:host reset and reg recover ok\n");
++
++	spin_lock_irqsave(&host->lock, iflags);
++	mrq = host->mrq;
++	if (!mrq)	/* completed by the irq meanwhile */
++		goto out;
++	mrq->cmd->error = -ETIMEDOUT;
++	if (mrq->data) {
++		mrq->data->error = -ETIMEDOUT;
++		dma_unmap_sg(mmc_dev(mmc), mrq->data->sg, mrq->data->sg_len,
++			     sunxi_mmc_get_dma_dir(mrq->data));
++		mrq->data->host_cookie = COOKIE_UNMAPPED;
++	}
++	if (mrq->stop)
++		mrq->stop->error = -ETIMEDOUT;
++	host->int_sum = 0;
++	host->mrq = NULL;
++	host->wait_dma = false;
++	dev_err(mmc_dev(mmc), "too busy:done\n");
++out:
++	spin_unlock_irqrestore(&host->lock, iflags);
++	if (mrq)
++		sunxi_mmc_request_done(mmc, mrq);
++}
++
+ s32 sunxi_mmc_update_clk(struct sunxi_mmc_host *host)
+ {
+ 	u32 rval;
+@@ -1555,6 +1691,9 @@ static void sunxi_mmc_request(struct mmc_host *mmc, struct mmc_request *mrq)
+ 
+ 	sunxi_mmc_parse_cmd(mmc, cmd, &cmd_val, &imask, &wait_dma);
+ 
++	if (host->ctl_spec_cap & SUNXI_SC_EN_TIMEOUT_DETECT)
++		cancel_delayed_work_sync(&host->sunxi_timerout_work);
++
+ 	dev_dbg(mmc_dev(mmc), "cmd %d(%08x) arg %x ie 0x%08x len %d\n",
+ 		cmd_val & 0x3f, cmd_val, cmd->arg, imask,
+ 		mrq->data ? mrq->data->blksz * mrq->data->blocks : 0);
+@@ -1603,6 +1742,9 @@ static void sunxi_mmc_request(struct mmc_host *mmc, struct mmc_request *mrq)
+ 
+ 	host->mrq = mrq;
+ 	host->wait_dma = wait_dma;
++	if (host->ctl_spec_cap & SUNXI_SC_EN_TIMEOUT_DETECT)
++		queue_delayed_work(system_wq, &host->sunxi_timerout_work,
++				   SUNXI_REQ_TIMEOUT_JIFFIES);
+ 	sunxi_mmc_exe_cmd(host, cmd, cmd_val, imask);
+ /******************************************************/
+ 	smp_wmb();
+@@ -2312,6 +2454,10 @@ static int sunxi_mmc_resource_request(struct sunxi_mmc_host *host,
+ 		goto error_disable_clk_mmc;
+ 	}
+ 
++	if (host->ctl_spec_cap & SUNXI_SC_EN_TIMEOUT_DETECT)
++		INIT_DELAYED_WORK(&host->sunxi_timerout_work,
++				  sunxi_timerout_handle);
++
+ 	disable_irq(host->irq);
+ 
+ 	clk_disable_unprepare(host->clk_mmc);
+@@ -2588,6 +2734,8 @@ static int sunxi_mmc_remove(struct platform_device *pdev)
+ 	struct sunxi_mmc_host *host = mmc_priv(mmc);
+ 
+ 	mmc_remove_host(mmc);
++	if (host->ctl_spec_cap & SUNXI_SC_EN_TIMEOUT_DETECT)
++		cancel_delayed_work_sync(&host->sunxi_timerout_work);
+ 	disable_irq(host->irq);
+ 	sunxi_mmc_reset_host(host);
+ 
+diff --git a/drivers/mmc/host/sunxi-mmc.h b/drivers/mmc/host/sunxi-mmc.h
+index 98216df..08eaf24 100644
+--- a/drivers/mmc/host/sunxi-mmc.h
++++ b/drivers/mmc/host/sunxi-mmc.h
+@@ -25,6 +25,7 @@
+ #include <linux/dma-mapping.h>
+ #include <linux/slab.h>
+ #include <linux/reset.h>
++#include <linux/workqueue.h>
+ 
+ #include <linux/of_address.h>
+ #include <linux/of_gpio.h>
+@@ -363,6 +364,13 @@ struct sunxi_mmc_host {
+ *If card is inserted too often.
+ */
+ #define SUNXI_DIS_KER_NAT_CD			0x40
++/*
++*Request timeout watchdog
++*Every request arms a delayed work; if no completion arrives within
++*SUNXI_REQ_TIMEOUT_JIFFIES the host is reset (write stuck on busy card)
++*or the request is retried.
++*/
++#define SUNXI_SC_EN_TIMEOUT_DETECT		0x200
+ 
+ /*#define SUNXI_NO_ERASE				0x80*/
+ /*control specal function control,for customer need*/
+@@ -400,8 +408,14 @@ struct sunxi_mmc_host {
+ 	/*des phy address shift,use for over 4G phy ddrest*/
+ 	size_t des_addr_shift;
+ 	char name[32];
++
++	/* request timeout watchdog, see SUNXI_SC_EN_TIMEOUT_DETECT */
++	struct delayed_work sunxi_timerout_work;
+ };
+ 
++/* 1250 jiffies (12.5 s at HZ=100) */
++#define SUNXI_REQ_TIMEOUT_JIFFIES	1250
++
+ /*the struct as the the kernel version changes,which copy form core/slot-gpio.c*/
+ struct mmc_gpio {
+ 	struct gpio_desc *ro_gpio;
+diff --git a/drivers/mtd/sunxipart.c b/drivers/mtd/sunxipart.c
+index b70f974..a6d1d0e 100644
+--- a/drivers/mtd/sunxipart.c
++++ b/drivers/mtd/sunxipart.c
+@@ -18,7 +18,15 @@
+ #include <linux/mtd/partitions.h>
+ #include "efi.h"
+ 
+-#if IS_ENABLED(CONFIG_ARCH_SUN8IW16) || IS_ENABLED(CONFIG_ARCH_SUN8IW18) || IS_ENABLED(CONFIG_ARCH_SUN8IW19)
++#if IS_ENABLED(CONFIG_ARCH_SUN8IW19)
++/*
++ * The uboot partition is 384 KB on the 8 MB flashes
++ * (GPT at 0x5c000) and 512 KB on the 16/32 MB ones (GPT at 0x7c000).
++ * Both locations are tried, in this order.
++ */
++static const int mbr_offsets[] = { (384 - 16) * 1024, (512 - 16) * 1024 };
++#define MBR_OFFSET		((384 - 16) * 1024)
++#elif IS_ENABLED(CONFIG_ARCH_SUN8IW16) || IS_ENABLED(CONFIG_ARCH_SUN8IW18)
+ #define MBR_OFFSET		((1024 - 16) * 1024)
+ #else
+ #define MBR_OFFSET		((512 - 16) * 1024)
+@@ -115,6 +123,22 @@ static int sunxipart_parse(struct mtd_info *master,
+ 		kfree(sunxi_mbr);
+ 		return -EIO;
+ 	}
++#if IS_ENABLED(CONFIG_ARCH_SUN8IW19)
++	for (i = 1; cmdline_mbr_offset <= 0 && i < ARRAY_SIZE(mbr_offsets) &&
++	     memcmp(sunxi_mbr->magic, MBR_MAGIC, strlen(MBR_MAGIC)) != 0 &&
++	     ((struct _gpt_header *)((char *)sunxi_mbr + 512))->signature !=
++		     GPT_HEADER_SIGNATURE; i++) {
++		mbr_offset = mbr_offsets[i];
++		ret = mtd_read(master, mbr_offset, MBR_SIZE,
++			       &bytes_read, (uint8_t *)sunxi_mbr);
++		if ((ret < 0)) {
++			pr_err("failed to read sunxi_mbr!\n");
++			kfree(sunxi_mbr);
++			return -EIO;
++		}
++	}
++	pr_info("partition table at 0x%x\n", mbr_offset);
++#endif
+ 
+ 	if (memcmp(sunxi_mbr->magic, MBR_MAGIC, strlen(MBR_MAGIC)) == 0) {
+ 		if ((sunxi_mbr->PartCount == 0)
+diff --git a/drivers/net/ethernet/allwinner/sunxi-gmac.c b/drivers/net/ethernet/allwinner/sunxi-gmac.c
+index 608e39e..f11b087 100644
+--- a/drivers/net/ethernet/allwinner/sunxi-gmac.c
++++ b/drivers/net/ethernet/allwinner/sunxi-gmac.c
+@@ -1024,7 +1024,8 @@ static const struct dev_pm_ops geth_pm_ops = {
+ static const struct dev_pm_ops geth_pm_ops;
+ #endif /* CONFIG_PM */
+ 
+-//#define sunxi_get_soc_chipid(x) {}
++/* as in the stock module: no chip id in the MD5 that generates the MAC address */
++#define sunxi_get_soc_chipid(x) {}
+ static void geth_chip_hwaddr(u8 *addr)
+ {
+ #define MD5_SIZE	16
+diff --git a/drivers/rtc/rtc-sunxi.c b/drivers/rtc/rtc-sunxi.c
+index 4b00269..f353d61 100644
+--- a/drivers/rtc/rtc-sunxi.c
++++ b/drivers/rtc/rtc-sunxi.c
+@@ -554,76 +554,38 @@ static int sunxi_rtc_settime(struct device *dev, struct rtc_time *rtc_tm)
+ 	       SUNXI_TIME_SET_HOUR_VALUE(rtc_tm->tm_hour);
+ 
+ 	/*
+-	 * before we write the RTC HH-MM-SS register,we
+-	 * should check the SUNXI_LOSC_CTRL_RTC_HMS_ACC bit
++	 * No wait for HMS_ACC before the first write and 100-200 us pauses.
++	 * The lindenis code also waits for HMS_ACC/YMD_ACC before writing
++	 * and sleeps 2 ms after each step.
++	 * Fix "Failed to set rtc time."
++	 *
++	 * After writing the RTC HH-MM-SS register, the SUNXI_LOSC_CTRL_RTC_HMS_ACC
++	 * bit is set and it will not be cleared until the real writing operation
++	 * is finished.
+ 	 */
+-	if (sunxi_rtc_wait(chip, SUNXI_LOSC_CTRL, SUNXI_LOSC_CTRL_RTC_HMS_ACC,
+-			   50)) {
+-		dev_err(dev, "Failed to set rtc time.\n");
+-		return -1;
+-	}
+-
+-	/*
+-	 * we must wait at least 2ms to make sure the bit clear really.
+-	 */
+-	msleep(2);
+-
+ 	writel(0, chip->base + SUNXI_RTC_HMS);
+-	/*
+-	 * After writing the RTC HH-MM-SS register, the
+-	 * SUNXI_LOSC_CTRL_RTC_HMS_ACC bit is set and it will not
+-	 * be cleared until the real writing operation is finished
+-	 */
+-
+ 	if (sunxi_rtc_wait(chip, SUNXI_LOSC_CTRL, SUNXI_LOSC_CTRL_RTC_HMS_ACC,
+ 			   50)) {
+ 		dev_err(dev, "Failed to set rtc time.\n");
+ 		return -1;
+ 	}
++	usleep_range(100, 200);
+ 
+-	msleep(2);
+ 	writel(time, chip->base + SUNXI_RTC_HMS);
+-
+-	/*
+-	 * After writing the RTC HH-MM-SS register, the
+-	 * SUNXI_LOSC_CTRL_RTC_HMS_ACC bit is set and it will not
+-	 * be cleared until the real writing operation is finished
+-	 */
+-
+ 	if (sunxi_rtc_wait(chip, SUNXI_LOSC_CTRL, SUNXI_LOSC_CTRL_RTC_HMS_ACC,
+ 			   50)) {
+ 		dev_err(dev, "Failed to set rtc time.\n");
+ 		return -1;
+ 	}
+-	msleep(2);
+-
+-	/*
+-	 * After writing the RTC YY-MM-DD register, the
+-	 * SUNXI_LOSC_CTRL_RTC_YMD_ACC bit is set and it will not
+-	 * be cleared until the real writing operation is finished
+-	 */
+-
+-	if (sunxi_rtc_wait(chip, SUNXI_LOSC_CTRL, SUNXI_LOSC_CTRL_RTC_YMD_ACC,
+-			   50)) {
+-		dev_err(dev, "Failed to set rtc time.\n");
+-		return -1;
+-	}
+-	msleep(2);
+ 
++	/* the same for the YY-MM-DD register and SUNXI_LOSC_CTRL_RTC_YMD_ACC */
+ 	writel(date, chip->base + SUNXI_RTC_YMD);
+-
+-	/*
+-	 * After writing the RTC YY-MM-DD register, the
+-	 * SUNXI_LOSC_CTRL_RTC_YMD_ACC bit is set and it will not
+-	 * be cleared until the real writing operation is finished
+-	 */
+-
+ 	if (sunxi_rtc_wait(chip, SUNXI_LOSC_CTRL, SUNXI_LOSC_CTRL_RTC_YMD_ACC,
+ 			   50)) {
+ 		dev_err(dev, "Failed to set rtc time.\n");
+ 		return -1;
+ 	}
+-	msleep(2);
++	usleep_range(100, 200);
+ 
+ 	return 0;
+ }
+diff --git a/sound/soc/sunxi/sun8iw19-codec.c b/sound/soc/sunxi/sun8iw19-codec.c
+index bcf29cd..c22c506 100644
+--- a/sound/soc/sunxi/sun8iw19-codec.c
++++ b/sound/soc/sunxi/sun8iw19-codec.c
+@@ -129,28 +129,6 @@ static void adcdrc_config(struct snd_soc_codec *codec)
+ 	snd_soc_write(codec, SUNXI_ADC_DRC_LKE, 0x0000F45F & 0xFFFF);
+ }
+ 
+-static void adcdrc_enable(struct snd_soc_codec *codec, bool on)
+-{
+-	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
+-
+-	if (on) {
+-		snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-			(0x1 << ADC_DRC0_EN), (0x1 << ADC_DRC0_EN));
+-
+-		if (sunxi_codec->adc_dap_enable++ == 0) {
+-			snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-				(0x1 << ADC_DAP0_EN), (0x1 << ADC_DAP0_EN));
+-		}
+-	} else {
+-		if (--sunxi_codec->adc_dap_enable == 0) {
+-			snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-				(0x1 << ADC_DAP0_EN), (0x0 << ADC_DAP0_EN));
+-		}
+-		snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-			(0x1 << ADC_DRC0_EN), (0x0 << ADC_DRC0_EN));
+-	}
+-}
+-
+ static void adchpf_config(struct snd_soc_codec *codec)
+ {
+ 	/* HPF */
+@@ -158,28 +136,6 @@ static void adchpf_config(struct snd_soc_codec *codec)
+ 	snd_soc_write(codec, SUNXI_ADC_DRC_LHPFC, 0xFFFAC1 & 0xFFFF);
+ }
+ 
+-static void adchpf_enable(struct snd_soc_codec *codec, bool on)
+-{
+-	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
+-
+-	if (on) {
+-		snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-			(0x1 << ADC_HPF0_EN), (0x1 << ADC_HPF0_EN));
+-
+-		if (sunxi_codec->adc_dap_enable++ == 0) {
+-			snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-				(0x1 << ADC_DAP0_EN), (0x1 << ADC_DAP0_EN));
+-		}
+-	} else {
+-		if (--sunxi_codec->adc_dap_enable == 0) {
+-			snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-				(0x1 << ADC_DAP0_EN), (0x0 << ADC_DAP0_EN));
+-		}
+-		snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
+-			(0x1 << ADC_HPF0_EN), (0x0 << ADC_HPF0_EN));
+-	}
+-}
+-
+ static void dacdrc_config(struct snd_soc_codec *codec)
+ {
+ 	/* Left peak filter attack time */
+@@ -251,10 +207,13 @@ static void dacdrc_config(struct snd_soc_codec *codec)
+ 	snd_soc_write(codec, SUNXI_DAC_DRC_EPSLC, 0x00025600 & 0xFFFF);
+ }
+ 
++/*
++ * DAP master enables (DDAP_EN, ADC_DAP0_EN) are set once in sunxi_codec_init();
++ * the DRC/HPF blocks are switched by sunxi_codec_init() and by the
++ * DACDRC/ADCDRC/DACHPF/ADCHPF controls, no longer by startup/shutdown.
++ */
+ static void dacdrc_enable(struct snd_soc_codec *codec, bool on)
+ {
+-	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
+-
+ 	if (on) {
+ 		/* detect noise when ET enable */
+ 		snd_soc_update_bits(codec, SUNXI_DAC_DRC_CTRL,
+@@ -289,17 +248,7 @@ static void dacdrc_enable(struct snd_soc_codec *codec, bool on)
+ 		snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+ 			(0x1 << DDAP_DRC_EN),
+ 			(0x1 << DDAP_DRC_EN));
+-
+-		if (sunxi_codec->dac_dap_enable++ == 0)
+-			snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+-				(0x1 << DDAP_EN),
+-				(0x1 << DDAP_EN));
+ 	} else {
+-		if (--sunxi_codec->dac_dap_enable == 0)
+-			snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+-				(0x1 << DDAP_EN),
+-				(0x0 << DDAP_EN));
+-
+ 		snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+ 			(0x1 << DDAP_DRC_EN),
+ 			(0x0 << DDAP_DRC_EN));
+@@ -342,30 +291,98 @@ static void dachpf_config(struct snd_soc_codec *codec)
+ 	snd_soc_write(codec, SUNXI_DAC_DRC_LHPFC, 0xFFFAC1 & 0xFFFF);
+ }
+ 
+-static void dachpf_enable(struct snd_soc_codec *codec, bool on)
++/* ALSA controls "DACDRC", "ADCDRC", "DACHPF", "ADCHPF" (Off/On) */
++static int sunxi_codec_get_dap_bit(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol,
++			unsigned int reg, unsigned int bit)
+ {
+-	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct snd_soc_codec *codec = snd_soc_component_to_codec(component);
+ 
+-	if (on) {
+-		snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+-			(0x1 << DDAP_HPF_EN),
+-			(0x1 << DDAP_HPF_EN));
++	ucontrol->value.integer.value[0] = (snd_soc_read(codec, reg) >> bit) & 0x1;
+ 
+-		if (sunxi_codec->dac_dap_enable++ == 0)
+-			snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+-				(0x1 << DDAP_EN),
+-				(0x1 << DDAP_EN));
+-	} else {
+-		if (--sunxi_codec->dac_dap_enable == 0)
+-			snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+-				(0x1 << DDAP_EN),
+-				(0x0 << DDAP_EN));
++	return 0;
++}
+ 
+-		snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
+-			(0x1 << DDAP_HPF_EN),
+-			(0x0 << DDAP_HPF_EN));
+-	}
++static int sunxi_codec_set_dap_bit(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol,
++			unsigned int reg, unsigned int bit)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct snd_soc_codec *codec = snd_soc_component_to_codec(component);
++	long val = ucontrol->value.integer.value[0];
++
++	if (val != 0 && val != 1)
++		return -EINVAL;
++
++	snd_soc_update_bits(codec, reg, (0x1 << bit), (val << bit));
++
++	return 0;
++}
++
++static int sunxi_codec_get_dacdrc_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	return sunxi_codec_get_dap_bit(kcontrol, ucontrol, SUNXI_DAC_DAP_CTL, DDAP_DRC_EN);
++}
++
++static int sunxi_codec_set_dacdrc_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct snd_soc_codec *codec = snd_soc_component_to_codec(component);
++	long val = ucontrol->value.integer.value[0];
++
++	if (val != 0 && val != 1)
++		return -EINVAL;
++
++	dacdrc_enable(codec, val);
++
++	return 0;
++}
++
++static int sunxi_codec_get_adcdrc_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	return sunxi_codec_get_dap_bit(kcontrol, ucontrol, SUNXI_ADC_DAP_CTL, ADC_DRC0_EN);
++}
++
++static int sunxi_codec_set_adcdrc_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	return sunxi_codec_set_dap_bit(kcontrol, ucontrol, SUNXI_ADC_DAP_CTL, ADC_DRC0_EN);
++}
++
++static int sunxi_codec_get_dachpf_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	return sunxi_codec_get_dap_bit(kcontrol, ucontrol, SUNXI_DAC_DAP_CTL, DDAP_HPF_EN);
++}
++
++static int sunxi_codec_set_dachpf_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	return sunxi_codec_set_dap_bit(kcontrol, ucontrol, SUNXI_DAC_DAP_CTL, DDAP_HPF_EN);
++}
++
++static int sunxi_codec_get_adchpf_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	return sunxi_codec_get_dap_bit(kcontrol, ucontrol, SUNXI_ADC_DAP_CTL, ADC_HPF0_EN);
++}
++
++static int sunxi_codec_set_adchpf_mode(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	return sunxi_codec_set_dap_bit(kcontrol, ucontrol, SUNXI_ADC_DAP_CTL, ADC_HPF0_EN);
+ }
++
++static const char * const sunxi_codec_dap_function[] = {"Off", "On"};
++
++static const struct soc_enum sunxi_codec_dap_enum[] = {
++	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(sunxi_codec_dap_function),
++			sunxi_codec_dap_function),
++};
+ #endif
+ 
+ #ifdef SUNXI_CODEC_HUB_ENABLE
+@@ -505,6 +522,9 @@ static int sunxi_codec_capture_event(struct snd_soc_dapm_widget *w,
+ 		msleep(80);
+ 		snd_soc_update_bits(codec, SUNXI_ADC_FIFOC,
+ 				(0x1<<EN_AD), (0x1<<EN_AD));
++		/* as in the Yi stock kernels: let the ADC settle before capturing */
++		printk("-----> wait adc hw ready \n");
++		msleep(40);
+ 		break;
+ 	case	SND_SOC_DAPM_POST_PMD:
+ 		snd_soc_update_bits(codec, SUNXI_ADC_FIFOC,
+@@ -571,6 +591,20 @@ static const struct snd_kcontrol_new sunxi_codec_controls[] = {
+ 				sunxi_codec_get_hub_mode,
+ 				sunxi_codec_set_hub_mode),
+ #endif
++#ifdef SUNXI_CODEC_DAP_ENABLE
++	SOC_ENUM_EXT("DACDRC", sunxi_codec_dap_enum[0],
++				sunxi_codec_get_dacdrc_mode,
++				sunxi_codec_set_dacdrc_mode),
++	SOC_ENUM_EXT("ADCDRC", sunxi_codec_dap_enum[0],
++				sunxi_codec_get_adcdrc_mode,
++				sunxi_codec_set_adcdrc_mode),
++	SOC_ENUM_EXT("DACHPF", sunxi_codec_dap_enum[0],
++				sunxi_codec_get_dachpf_mode,
++				sunxi_codec_set_dachpf_mode),
++	SOC_ENUM_EXT("ADCHPF", sunxi_codec_dap_enum[0],
++				sunxi_codec_get_adchpf_mode,
++				sunxi_codec_set_adchpf_mode),
++#endif
+ #ifdef CONFIG_SUNXI_ADC_DAUDIO_SYNC
+ 	SOC_ENUM_EXT("codec trigger substream mode",
+ 				sunxi_codec_substream_mode_enum[0],
+@@ -675,17 +709,32 @@ static void sunxi_codec_init(struct snd_soc_codec *codec)
+ 			0x3 << IOPLINE, 0x1 << IOPLINE);
+ 
+ #ifdef SUNXI_CODEC_DAP_ENABLE
+-	if (sunxi_codec->hw_config.adcdrc_cfg)
+-		adcdrc_config(codec);
++	/* DAP master enables, once, if any DRC/HPF block is configured */
++	if (sunxi_codec->hw_config.dacdrc_cfg || sunxi_codec->hw_config.dachpf_cfg)
++		snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
++				(0x1 << DDAP_EN), (0x1 << DDAP_EN));
++	if (sunxi_codec->hw_config.adcdrc_cfg || sunxi_codec->hw_config.adchpf_cfg)
++		snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
++				(0x1 << ADC_DAP0_EN), (0x1 << ADC_DAP0_EN));
+ 
+-	if (sunxi_codec->hw_config.adchpf_cfg)
+-		adchpf_config(codec);
++	/* coefficients always loaded: the blocks can be switched by the controls */
++	adcdrc_config(codec);
++	adchpf_config(codec);
++	dacdrc_config(codec);
++	dachpf_config(codec);
+ 
++	/* default state from the device tree, kept across open/close */
++	if (sunxi_codec->hw_config.adcdrc_cfg)
++		snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
++				(0x1 << ADC_DRC0_EN), (0x1 << ADC_DRC0_EN));
++	if (sunxi_codec->hw_config.adchpf_cfg)
++		snd_soc_update_bits(codec, SUNXI_ADC_DAP_CTL,
++				(0x1 << ADC_HPF0_EN), (0x1 << ADC_HPF0_EN));
+ 	if (sunxi_codec->hw_config.dacdrc_cfg)
+-		dacdrc_config(codec);
+-
++		dacdrc_enable(codec, 1);
+ 	if (sunxi_codec->hw_config.dachpf_cfg)
+-		dachpf_config(codec);
++		snd_soc_update_bits(codec, SUNXI_DAC_DAP_CTL,
++				(0x1 << DDAP_HPF_EN), (0x1 << DDAP_HPF_EN));
+ #endif
+ }
+ 
+@@ -696,21 +745,9 @@ static int sunxi_codec_startup(struct snd_pcm_substream *substream,
+ 	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
+ 
+ 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+-#ifdef SUNXI_CODEC_DAP_ENABLE
+-		if (sunxi_codec->hw_config.dacdrc_cfg)
+-			dacdrc_enable(codec, 1);
+-		if (sunxi_codec->hw_config.dachpf_cfg)
+-			dachpf_enable(codec, 1);
+-#endif
+ 		snd_soc_dai_set_dma_data(dai, substream,
+ 					&sunxi_codec->playback_dma_param);
+ 	} else {
+-#ifdef SUNXI_CODEC_DAP_ENABLE
+-		if (sunxi_codec->hw_config.adcdrc_cfg)
+-			adcdrc_enable(codec, 1);
+-		if (sunxi_codec->hw_config.adchpf_cfg)
+-			adchpf_enable(codec, 1);
+-#endif
+ 		snd_soc_dai_set_dma_data(dai, substream,
+ 				&sunxi_codec->capture_dma_param);
+ 	}
+@@ -868,23 +905,7 @@ static int sunxi_codec_set_sysclk(struct snd_soc_dai *dai,
+ static void sunxi_codec_shutdown(struct snd_pcm_substream *substream,
+ 				struct snd_soc_dai *dai)
+ {
+-#ifdef SUNXI_CODEC_DAP_ENABLE
+-	struct snd_soc_codec *codec = dai->codec;
+-	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
+-
+-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+-		if (sunxi_codec->hw_config.dacdrc_cfg)
+-			dacdrc_enable(codec, 0);
+-		if (sunxi_codec->hw_config.dachpf_cfg)
+-			dachpf_enable(codec, 0);
+-	} else {
+-		if (sunxi_codec->hw_config.adcdrc_cfg)
+-			adcdrc_enable(codec, 0);
+-
+-		if (sunxi_codec->hw_config.adchpf_cfg)
+-			adchpf_enable(codec, 0);
+-	}
+-#endif
++	/* DRC/HPF state is kept: see sunxi_codec_init() and the DAP controls */
+ }
+ 
+ static int sunxi_codec_digital_mute(struct snd_soc_dai *dai, int mute)
+@@ -1067,13 +1088,36 @@ static int sunxi_gpio_iodisable(u32 gpio)
+ 	return ret;
+ }
+ 
++static struct codec_reg_label reg_labels[] = {
++	CODEC_REG_LABEL(SUNXI_DAC_DPC),
++	CODEC_REG_LABEL(SUNXI_DAC_FIFOC),
++	CODEC_REG_LABEL(SUNXI_DAC_FIFOS),
++	CODEC_REG_LABEL(SUNXI_DAC_CNT),
++	CODEC_REG_LABEL(SUNXI_DAC_DG),
++	CODEC_REG_LABEL(SUNXI_ADC_FIFOC),
++	CODEC_REG_LABEL(SUNXI_ADC_FIFOS),
++	CODEC_REG_LABEL(SUNXI_ADC_CNT),
++	CODEC_REG_LABEL(SUNXI_ADC_DG),
++#ifdef SUNXI_CODEC_DAP_ENABLE
++	CODEC_REG_LABEL(SUNXI_DAC_DAP_CTL),
++	CODEC_REG_LABEL(SUNXI_ADC_DAP_CTL),
++#endif
++	CODEC_REG_LABEL_END,
++};
++
+ static int sunxi_codec_suspend(struct snd_soc_codec *codec)
+ {
+ 	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
+ 	struct codec_spk_config *spk_cfg = &(sunxi_codec->spk_config);
++	int i;
+ 
+ 	pr_debug("Enter %s\n", __func__);
+ 
++	/* save the registers (DAP/DRC/HPF state set by the controls), restored on resume */
++	for (i = 0; reg_labels[i].name != NULL; i++)
++		regmap_read(sunxi_codec->regmap, reg_labels[i].address,
++				&reg_labels[i].value);
++
+ 	if (spk_cfg->used)
+ 		sunxi_gpio_iodisable(spk_cfg->spk_gpio);
+ 
+@@ -1090,6 +1134,7 @@ static int sunxi_codec_resume(struct snd_soc_codec *codec)
+ {
+ 	struct sunxi_codec_info *sunxi_codec = snd_soc_codec_get_drvdata(codec);
+ 	struct codec_spk_config *spk_cfg = &(sunxi_codec->spk_config);
++	int i;
+ 
+ 	pr_debug("Enter %s\n", __func__);
+ 
+@@ -1111,6 +1156,10 @@ static int sunxi_codec_resume(struct snd_soc_codec *codec)
+ 
+ 	sunxi_codec_init(codec);
+ 
++	for (i = 0; reg_labels[i].name != NULL; i++)
++		regmap_write(sunxi_codec->regmap, reg_labels[i].address,
++				reg_labels[i].value);
++
+ 	pr_debug("End %s\n", __func__);
+ 
+ 	return 0;
+@@ -1238,23 +1287,6 @@ static const struct snd_soc_component_driver sunxi_asoc_cpudai_component = {
+ 	.name = "sun8iw19-internal-cpudai",
+ };
+ 
+-static struct codec_reg_label reg_labels[] = {
+-	CODEC_REG_LABEL(SUNXI_DAC_DPC),
+-	CODEC_REG_LABEL(SUNXI_DAC_FIFOC),
+-	CODEC_REG_LABEL(SUNXI_DAC_FIFOS),
+-	CODEC_REG_LABEL(SUNXI_DAC_CNT),
+-	CODEC_REG_LABEL(SUNXI_DAC_DG),
+-	CODEC_REG_LABEL(SUNXI_ADC_FIFOC),
+-	CODEC_REG_LABEL(SUNXI_ADC_FIFOS),
+-	CODEC_REG_LABEL(SUNXI_ADC_CNT),
+-	CODEC_REG_LABEL(SUNXI_ADC_DG),
+-#ifdef SUNXI_CODEC_DAP_ENABLE
+-	CODEC_REG_LABEL(SUNXI_DAC_DAP_CTL),
+-	CODEC_REG_LABEL(SUNXI_ADC_DAP_CTL),
+-#endif
+-	CODEC_REG_LABEL_END,
+-};
+-
+ static ssize_t show_audio_reg(struct device *dev,
+ 			struct device_attribute *attr, char *buf)
+ {
