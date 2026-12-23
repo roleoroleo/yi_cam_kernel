@@ -3,3 +3,6 @@
 CONFIG_RTL8189FS=m
 CONFIG_RTL8188FU=m
 CONFIG_ICPLUS_PHY=m
+# off in the stock kernel of the h30ga: sector_t and blkcnt_t are 32 bit, which changes the layout of
+# struct inode, bio, gendisk and request_queue (e.g. inode->i_cdev at 0x110 instead of 0x118)
+# CONFIG_LBDAF is not set
