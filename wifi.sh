@@ -156,6 +156,40 @@ sed -i 's/^ccflags-y += -DCONFIG_CONCURRENT_MODE$/# &/' "$d/Makefile"           
 sed -i -E 's@^#define CONFIG_P2P$@/* #define CONFIG_P2P */@' "$d/include/autoconf.h"  # no P2P
 # EXTRA_CFLAGS += $(ccflags-y) loops with the ccflags-y += $(EXTRA_CFLAGS) of the 4.9 Makefile.lib
 sed -i 's/^EXTRA_CFLAGS += \$(ccflags-y)$/# &/' "$d/Makefile"
+# the platform file of the sources does nothing without CONFIG_MMC_SUNXI_POWER_CONTROL (old Allwinner
+# kernels): power and SDIO rescan through sunxi-wlan, in the same order as the stock 8189fs.ko
+cat > "$d/platform/platform_ARM_SUNxI_sdio.c" <<'GLUE'
+/* Allwinner (sunxi-wlan) power control for rtl8189fs, as in the stock module of the Yi cameras */
+#include <drv_types.h>
+
+extern void sunxi_mmc_rescan_card(unsigned ids);
+extern void sunxi_wlan_set_power(bool on_off);
+extern int sunxi_wlan_get_bus_index(void);
+
+static void wifi_power(bool on)
+{
+	int bus = sunxi_wlan_get_bus_index();
+
+	/* no wlan node or bus number in the device tree: nothing to control */
+	if (bus < 0)
+		return;
+
+	sunxi_wlan_set_power(on);
+	mdelay(100);
+	sunxi_mmc_rescan_card(bus);
+}
+
+int platform_wifi_power_on(void)
+{
+	wifi_power(1);
+	return 0;
+}
+
+void platform_wifi_power_off(void)
+{
+	wifi_power(0);
+}
+GLUE
 kmake "$d" 8189fs CONFIG_RTL8189FS=m
 cp "$d/8189fs.ko" "$OUT/8189fs.ko"
 echo "wifi: 8189fs.ko (rtl8189fs v5.7.9)"
